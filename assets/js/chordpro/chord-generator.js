@@ -1,0 +1,138 @@
+export function createSafeSongId(title) {
+  return String(title)
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLocaleLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80) || "cancion-sin-titulo";
+}
+
+export function validateChord(chord) {
+  return /^[A-G](?:#|b)?(?:(?:maj|min|m|M|\+|aug|dim|°|sus(?:2|4)?|add\d*|\d+)*(?:[#b]\d*)?)(?:\/[A-G](?:#|b)?)?$/.test(String(chord).trim());
+}
+
+export function reconcileChordPositions(chords, oldText, newText) {
+  const oldLength = oldText.length;
+  let prefixLength = 0;
+  while (
+    prefixLength < oldLength
+    && prefixLength < newText.length
+    && oldText[prefixLength] === newText[prefixLength]
+  ) {
+    prefixLength += 1;
+  }
+
+  let oldSuffix = oldLength;
+  let newSuffix = newText.length;
+  while (
+    oldSuffix > prefixLength
+    && newSuffix > prefixLength
+    && oldText[oldSuffix - 1] === newText[newSuffix - 1]
+  ) {
+    oldSuffix -= 1;
+    newSuffix -= 1;
+  }
+
+  const deletedLength = oldSuffix - prefixLength;
+  const insertedLength = newSuffix - prefixLength;
+  const offsetShift = insertedLength - deletedLength;
+
+  return chords
+    .map((chord) => ({ ...chord }))
+    .map((chord) => {
+      if (chord.offset < prefixLength) return chord;
+      if (
+        deletedLength > 0
+        && chord.offset >= prefixLength
+        && (
+          chord.offset < oldSuffix
+          || (oldSuffix === prefixLength && chord.offset <= oldLength)
+        )
+      ) {
+        return { ...chord, offset: prefixLength, needsReview: true };
+      }
+      return { ...chord, offset: chord.offset + offsetShift };
+    })
+    .map((chord) => ({
+      ...chord,
+      offset: Math.max(0, Math.min(newText.length, chord.offset)),
+    }));
+}
+
+export function insertChordAtOffset(chords, chordName, offset, textLength) {
+  const safeOffset = Math.max(0, Math.min(textLength, Number.isInteger(offset) ? offset : 0));
+  const current = Array.isArray(chords) ? chords : [];
+  if (current.some((chord) => chord.offset === safeOffset && chord.name === chordName)) {
+    return current.map((chord) => ({ ...chord }));
+  }
+
+  return [
+    ...current.map((chord) => ({ ...chord })),
+    {
+      id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+      name: chordName,
+      offset: safeOffset,
+      needsReview: false,
+    },
+  ].sort((a, b) => a.offset - b.offset);
+}
+
+export function lineWithChordPro(line) {
+  let result = "";
+  let cursor = 0;
+  const uniqueChords = [];
+  const seen = new Set();
+  for (const chord of [...line.chords].sort((a, b) => a.offset - b.offset)) {
+    const key = `${chord.offset}:${chord.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueChords.push(chord);
+  }
+  for (const chord of uniqueChords) {
+    const offset = Math.max(0, Math.min(line.text.length, chord.offset));
+    result += line.text.slice(cursor, offset);
+    result += `[${chord.name}]`;
+    cursor = offset;
+  }
+  result += line.text.slice(cursor);
+  return result;
+}
+
+export function generateChordPro(song) {
+  const metadata = [
+    `{title: ${song.title}}`,
+    `{artist: ${song.artist}}`,
+    song.genre ? `{genre: ${song.genre}}` : null,
+    song.category ? `{category: ${song.category}}` : null,
+    `{key: ${song.key}}`,
+  ].filter(Boolean);
+
+  if (song.observations) metadata.push(`{comment: ${song.observations}}`);
+
+  const sectionDirectives = {
+    introduction: ["start_of_intro", "end_of_intro"],
+    verse: ["start_of_verse", "end_of_verse"],
+    chorus: ["start_of_chorus", "end_of_chorus"],
+    bridge: ["start_of_bridge", "end_of_bridge"],
+    outro: ["start_of_outro", "end_of_outro"],
+  };
+
+  const body = [];
+  for (const section of song.sections) {
+    const meaningfulLines = (section.lines ?? []).filter((line) =>
+      String(line.text ?? "").length > 0
+      || (line.chords ?? []).length > 0
+    );
+    if (meaningfulLines.length === 0) continue;
+
+    const directives = sectionDirectives[section.type] ?? ["start_of_section", "end_of_section"];
+    body.push(`{${directives[0]}}`);
+    for (const line of section.lines ?? []) {
+      body.push(lineWithChordPro(line));
+    }
+    body.push(`{${directives[1]}}`);
+  }
+
+  return `${metadata.join("\n")}\n\n${body.join("\n")}\n`;
+}

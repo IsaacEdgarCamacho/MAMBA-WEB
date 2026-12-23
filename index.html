@@ -76,6 +76,14 @@
           <svg class="icon" aria-hidden="true"><use href="#icon-music"></use></svg>
           <span>Repertorios</span>
         </a>
+        <a class="nav-link" href="#canciones" data-route="canciones">
+          <svg class="icon" aria-hidden="true"><use href="#icon-music"></use></svg>
+          <span>Canciones</span>
+        </a>
+        <a class="nav-link" href="#agregar-cancion" data-route="agregar-cancion">
+          <svg class="icon" aria-hidden="true"><use href="#icon-mic"></use></svg>
+          <span>Agregar canción</span>
+        </a>
         <a class="nav-link" href="#categorias" data-route="categorias">
           <svg class="icon" aria-hidden="true"><use href="#icon-layers"></use></svg>
           <span>Categorías</span>
@@ -156,6 +164,11 @@
           </div>
 
           <div class="stat-grid" aria-label="Resumen del catálogo">
+            <a class="stat-card" href="#canciones">
+              <span class="stat-icon stat-icon-lilac"><svg class="icon"><use href="#icon-music"></use></svg></span>
+              <span class="stat-copy"><span class="stat-label">Canciones</span><strong data-count="songs">0</strong></span>
+              <svg class="icon stat-arrow" aria-hidden="true"><use href="#icon-arrow"></use></svg>
+            </a>
             <a class="stat-card" href="#repertorios">
               <span class="stat-icon stat-icon-lilac"><svg class="icon"><use href="#icon-music"></use></svg></span>
               <span class="stat-copy"><span class="stat-label">Repertorios</span><strong data-count="repertoires">0</strong></span>
@@ -195,6 +208,32 @@
             <p>Consultá los repertorios disponibles para tus actuaciones.</p>
           </div>
           <div class="collection-grid" data-collection="repertoires"></div>
+        </section>
+
+        <section class="view" id="view-canciones" data-view="canciones" hidden>
+          <div class="eyebrow"><span class="eyebrow-line"></span> BIBLIOTECA MUSICAL</div>
+          <div class="page-heading">
+            <div><span class="section-kicker">LETRAS Y ACORDES</span><h1>Canciones</h1></div>
+            <p>Explorá el catálogo y abrí una ficha para tocar.</p>
+          </div>
+          <div class="song-list-toolbar">
+            <label class="sr-only" for="song-list-search">Buscar canciones</label>
+            <input id="song-list-search" type="search" placeholder="Buscar por título o artista..." autocomplete="off">
+          </div>
+          <div class="song-grid" data-song-list></div>
+        </section>
+
+        <section class="view" id="view-agregar-cancion" data-view="agregar-cancion" hidden>
+          <div class="eyebrow"><span class="eyebrow-line"></span> CARGA LOCAL</div>
+          <div class="page-heading">
+            <div><span class="section-kicker">NUEVA CANCIÓN</span><h1>Agregar canción</h1></div>
+            <p>Escribí la letra, ubicá los acordes y descargá los archivos para incorporarlos al proyecto.</p>
+          </div>
+          <div data-song-editor></div>
+        </section>
+
+        <section class="view" id="view-cancion" data-view="cancion" hidden>
+          <div data-song-view></div>
         </section>
 
         <section class="view" id="view-categorias" data-view="categorias" hidden>

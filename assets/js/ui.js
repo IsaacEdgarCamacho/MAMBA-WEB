@@ -69,8 +69,26 @@ export function renderSearchResults(results, query) {
   const items = results.map(({ item, collection }) => {
     const name = escapeHTML(item.title ?? item.name ?? item.label ?? "");
     const kind = escapeHTML(collectionLabels[collection] ?? "elemento");
-    return `<li class="search-result-item"><span>${name}</span><span class="search-result-kind">${kind}</span></li>`;
+    const songAttribute = collection === "songs" ? ` data-song-id="${escapeHTML(item.id)}"` : "";
+    return `<li class="search-result-item"${songAttribute}><span>${name}</span><span class="search-result-kind">${kind}</span></li>`;
   }).join("");
 
   return `<span>Resultados en el catálogo</span><ul class="search-result-list">${items}</ul>`;
+}
+
+export function renderSongCards(items, activeQuery = "") {
+  if (items.length === 0) {
+    return renderEmptyState("songs");
+  }
+
+  return items.map((song) => `
+    <article class="entity-card song-card ${song.demo ? "song-card-demo" : ""}">
+      <span class="entity-card-icon">${icon("music")}</span>
+      <div>
+        <h3>${escapeHTML(song.title)}</h3>
+        <p>${escapeHTML(song.artist)}${activeQuery ? "" : ""}</p>
+      </div>
+      <a class="song-open-link" href="#cancion/${encodeURIComponent(song.id)}">Abrir</a>
+    </article>
+  `).join("");
 }

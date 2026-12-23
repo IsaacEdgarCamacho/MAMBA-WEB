@@ -1,0 +1,41 @@
+{
+  "songs": [
+    {
+      "id": "mamba-demo-chordpro",
+      "title": "[DEMOSTRACIÓN] Sintaxis ChordPro",
+      "artist": "MAMBA",
+      "genre": "Demostración",
+      "category": "Ejemplo",
+      "key": "C",
+      "tuning": "E A D G B E",
+      "capo": null,
+      "file": "./assets/songs/mamba-demo-chordpro.cho",
+      "demo": true
+    }
+  ],
+  "artists": [
+    {
+      "id": "mamba",
+      "name": "MAMBA",
+      "demo": true
+    }
+  ],
+  "categories": [
+    {
+      "id": "ejemplo",
+      "name": "Ejemplo",
+      "demo": true
+    }
+  ],
+  "genres": [
+    {
+      "id": "demostracion",
+      "name": "Demostración",
+      "demo": true
+    }
+  ],
+  "repertoires": [],
+  "repertoireEntries": [],
+  "sets": [],
+  "setEntries": []
+}

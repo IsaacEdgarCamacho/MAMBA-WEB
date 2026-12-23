@@ -1,0 +1,16 @@
+{title: [DEMOSTRACIÓN] Sintaxis ChordPro}
+{artist: MAMBA}
+{genre: Demostración}
+{category: Ejemplo}
+{key: C}
+{tuning: E A D G B E}
+
+{start_of_verse}
+[C]Esta línea muestra cómo se alinean los [G]acordes.
+[Am]Los corchetes indican la posición exacta [F]del acorde.
+{end_of_verse}
+
+{start_of_chorus}
+[C]Texto de ejemplo [G]para probar la [Am]transposición [F]de tonalidad.
+[C]Este contenido es una demostración, [G]no una canción [Am]del repertorio [F]real.
+{end_of_chorus}
