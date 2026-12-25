@@ -80,7 +80,7 @@
           <svg class="icon" aria-hidden="true"><use href="#icon-music"></use></svg>
           <span>Canciones</span>
         </a>
-        <a class="nav-link" href="#agregar-cancion" data-route="agregar-cancion">
+        <a class="nav-link" href="#agregar-cancion" data-route="agregar-cancion" data-admin-only hidden>
           <svg class="icon" aria-hidden="true"><use href="#icon-mic"></use></svg>
           <span>Agregar canción</span>
         </a>
@@ -98,9 +98,13 @@
         </a>
       </nav>
 
+      <button class="sidebar-admin-button" type="button" data-admin-open>
+        <span class="status-dot" aria-hidden="true"></span>
+        <span data-sidebar-admin-label>Administración</span>
+      </button>
       <div class="sidebar-bottom">
         <span class="status-dot" aria-hidden="true"></span>
-        <span>Consulta pública</span>
+        <span data-session-status>Consulta pública</span>
       </div>
     </aside>
 
@@ -116,8 +120,43 @@
           <svg class="icon" aria-hidden="true"><use href="#icon-menu"></use></svg>
         </button>
         <div class="breadcrumb"><span>Biblioteca</span><span aria-hidden="true">/</span><strong data-breadcrumb>Inicio</strong></div>
+        <button class="secondary-button admin-button" type="button" data-admin-open hidden>Administrar</button>
         <a class="topbar-mark" href="#inicio" aria-label="MAMBA, ir al inicio">M<span>.</span></a>
       </header>
+
+      <dialog class="admin-dialog" data-admin-dialog>
+        <form class="admin-dialog-form" data-admin-login-form>
+          <div class="admin-dialog-heading">
+            <div>
+              <span class="section-kicker">ACCESO ADMINISTRATIVO</span>
+              <h2>Iniciar sesión</h2>
+            </div>
+            <button class="icon-button" type="button" data-admin-close aria-label="Cerrar">×</button>
+          </div>
+          <label class="editor-field">
+            <span>Email</span>
+            <input type="email" name="email" autocomplete="email" required>
+          </label>
+          <label class="editor-field">
+            <span>Contraseña</span>
+            <input type="password" name="password" autocomplete="current-password" required>
+          </label>
+          <div class="editor-errors" data-admin-error role="alert" hidden></div>
+          <button class="primary-button" type="submit" data-admin-login>Ingresar</button>
+        </form>
+        <div class="admin-dialog-panel" data-admin-panel hidden>
+          <div class="admin-dialog-heading">
+            <div>
+              <span class="section-kicker">SESIÓN ADMINISTRATIVA</span>
+              <h2 data-admin-email>Administrador</h2>
+            </div>
+            <button class="icon-button" type="button" data-admin-close aria-label="Cerrar">×</button>
+          </div>
+          <p class="admin-session-status">La sesión permanece activa al recargar.</p>
+          <button class="primary-button" type="button" data-admin-new-song>Nueva canción</button>
+          <button class="secondary-button" type="button" data-admin-logout>Cerrar sesión</button>
+        </div>
+      </dialog>
 
       <main class="main-content">
         <section class="view view-home" id="view-inicio" data-view="inicio">

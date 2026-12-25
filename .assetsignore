@@ -1,0 +1,39 @@
+# Internal repository and Cloudflare development files
+.git/**
+.github/**
+.assetsignore
+.wranglerignore
+.gitignore
+
+# Project documentation and setup material
+README*
+docs/**
+
+# Database and deployment internals
+supabase/**
+wrangler.toml
+wrangler.json
+wrangler.jsonc
+
+# Tests and development tooling
+tests/**
+package.json
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+.npmrc
+.node-version
+.nvmrc
+
+# Local environment and development artifacts
+.env
+.env.*
+.vscode/**
+.idea/**
+.DS_Store
+*.log
+*.tmp
+*.xlsx
+*.xls
+*.csv
+*.jsonl

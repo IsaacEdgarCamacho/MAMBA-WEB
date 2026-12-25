@@ -27,6 +27,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   min-height: 100vh;
   margin: 0;
@@ -206,6 +210,28 @@ a {
   border-top: 1px solid var(--line-soft);
   color: #858d87;
   font-size: 11px;
+}
+
+.sidebar-admin-button {
+  display: flex;
+  width: calc(100% - 24px);
+  min-height: 42px;
+  align-items: center;
+  gap: 9px;
+  margin: 10px 12px 0;
+  padding: 0 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: transparent;
+  color: #c7ccc7;
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+}
+
+.sidebar-admin-button:hover {
+  border-color: #4a5446;
+  color: var(--accent);
 }
 
 .status-dot {
@@ -1927,6 +1953,59 @@ p {
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.admin-button {
+  min-height: 36px;
+  margin-left: auto;
+}
+
+.admin-dialog {
+  width: min(440px, calc(100vw - 28px));
+  padding: 0;
+  border: 1px solid #3a413c;
+  border-radius: 12px;
+  background: #171a18;
+  color: var(--text);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 55%);
+}
+
+.admin-dialog::backdrop {
+  background: rgb(8 10 9 / 78%);
+  backdrop-filter: blur(8px);
+}
+
+.admin-dialog-form,
+.admin-dialog-panel {
+  display: grid;
+  gap: 14px;
+  padding: 22px;
+}
+
+.admin-dialog-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.admin-dialog-heading h2 {
+  margin: 5px 0 0;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 400;
+}
+
+.admin-session-status {
+  margin: 0;
+  color: var(--muted);
+}
+
+.admin-song-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
 }
 
 @media (max-width: 980px) {

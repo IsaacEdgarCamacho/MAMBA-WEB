@@ -1,13 +1,12 @@
 import { parseChordPro } from "../chordpro/parser.js";
 import { renderSongPreview } from "../chordpro/song-view.js";
 import {
-  createSafeSongId,
   generateChordPro,
   insertChordAtOffset,
   reconcileChordPositions,
   validateChord,
 } from "../chordpro/chord-generator.js";
-import { createLocalExportRepository } from "../catalog/local-export-repository.js";
+import { createSongRepository } from "../catalog/repository.factory.js";
 import { cloneEditorState, createEditorHistory, getEditorHistoryAction } from "./editor-history.js";
 import { createLinesFromText, parseChordProImport, splitMarkedSections } from "./bulk-import.js";
 
@@ -37,6 +36,10 @@ export function createEmptyDraft() {
     category: "",
     key: "C",
     observations: "",
+    tuning: "E A D G B E",
+    capo: null,
+    status: "draft",
+    existingId: null,
     sections: [
       {
         id: cryptoId(),
@@ -61,14 +64,50 @@ function saveDraft(draft) {
   sessionStorage.setItem(draftKey, JSON.stringify(draft));
 }
 
+function createDraftFromExistingSong(song) {
+  try {
+    const imported = parseChordProImport(song.chordpro_content, cryptoId);
+    return {
+      ...imported.metadata,
+      observations: "",
+      tuning: song.tuning ?? "E A D G B E",
+      capo: song.capo ?? null,
+      status: song.status ?? "draft",
+      existingId: song.id,
+      sections: imported.sections,
+    };
+  } catch {
+    return {
+      ...createEmptyDraft(),
+      title: song.title ?? "",
+      artist: song.artist ?? "",
+      genre: song.genre ?? "",
+      category: song.category ?? "",
+      key: song.key ?? "C",
+      tuning: song.tuning ?? "E A D G B E",
+      capo: song.capo ?? null,
+      status: song.status ?? "draft",
+      existingId: song.id,
+    };
+  }
+}
+
 function cryptoId() {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-export function setupSongEditor(container) {
-  let draft = readDraft();
-  const repository = createLocalExportRepository();
+export function setupSongEditor(container, options = {}) {
+  if (options.authState && !options.authState.isAdmin) {
+    container.innerHTML = '<div class="empty-state" role="alert"><h3>Acceso administrativo requerido</h3><p>Iniciá sesión para crear o editar canciones.</p></div>';
+    return;
+  }
+  selectedEditor = null;
+  let draft = options.existingSong
+    ? createDraftFromExistingSong(options.existingSong)
+    : readDraft();
+  if (!options.existingSong) draft.existingId = null;
+  const repository = options.songRepository ?? createSongRepository();
   const history = createEditorHistory(draft);
   let textHistorySession = false;
   let textHistoryTimer = null;
@@ -83,6 +122,14 @@ export function setupSongEditor(container) {
           ${renderField("category", "Categoría", "text", draft.category)}
           ${renderField("key", "Tonalidad original", "text", draft.key, true)}
         </div>
+        <label class="editor-field">
+          <span>Estado de publicación</span>
+          <select name="status" data-editor-status>
+            <option value="draft"${draft.status === "draft" ? " selected" : ""}>Borrador</option>
+            <option value="published"${draft.status === "published" ? " selected" : ""}>Publicado</option>
+            <option value="archived"${draft.status === "archived" ? " selected" : ""}>Archivado</option>
+          </select>
+        </label>
         <label class="editor-field">
           <span>Observaciones opcionales</span>
           <textarea name="observations" rows="3">${escapeHTML(draft.observations)}</textarea>
@@ -134,7 +181,7 @@ export function setupSongEditor(container) {
         <div class="editor-section-list" data-editor-sections></div>
         <div class="editor-actions">
           <button class="secondary-button" type="button" data-preview>Actualizar vista previa</button>
-          <button class="primary-button" type="submit">Guardar canción</button>
+          <button class="primary-button" type="submit">${draft.existingId ? "Guardar cambios" : "Guardar canción"}</button>
         </div>
         <div class="editor-errors" data-editor-errors role="alert" hidden></div>
         <div class="editor-success" data-editor-success role="status" hidden></div>
@@ -164,7 +211,7 @@ export function setupSongEditor(container) {
     for (const key of Object.keys(draft)) delete draft[key];
     Object.assign(draft, restored);
     selectedEditor = cursor ? { ...cursor } : null;
-    for (const name of ["title", "artist", "genre", "category", "key", "observations"]) {
+    for (const name of ["title", "artist", "genre", "category", "key", "observations", "status"]) {
       const field = form.elements[name];
       if (field) field.value = draft[name] ?? "";
     }
@@ -332,34 +379,51 @@ export function setupSongEditor(container) {
     }
 
     errorBox.hidden = true;
-    const id = createSafeSongId(draft.title);
     const song = {
       ...draft,
-      id,
-      tuning: "E A D G B E",
-      capo: null,
+      tuning: draft.tuning ?? "E A D G B E",
+      capo: draft.capo ?? null,
     };
     const chordProSource = generateChordPro(song);
-    let metadata;
+    const submitButton = form.querySelector('[type="submit"]');
+    if (submitButton.disabled) return;
+    submitButton.disabled = true;
+
     try {
-      metadata = await repository.saveSong(song, chordProSource);
+      const saved = draft.existingId
+        ? await repository.updateSong(draft.existingId, {
+            ...song,
+            chordpro_content: chordProSource,
+            status: draft.status,
+          })
+        : await repository.createSong({
+            ...song,
+            chordpro_content: chordProSource,
+            status: draft.status,
+          });
+
+      draft.existingId = saved.id;
+      draft.status = saved.status;
+      const statusSelect = form.elements.status;
+      if (statusSelect) statusSelect.value = saved.status;
+      saveDraft(draft);
+      sessionStorage.removeItem("mamba-editing-song");
+
+      successBox.hidden = false;
+      successBox.innerHTML = `
+        <strong>Canción guardada en Supabase.</strong>
+        <p>El estado es <strong>${escapeHTML(saved.status)}</strong>. El contenido ChordPro completo quedó almacenado de forma permanente.</p>
+        ${saved.status === "published"
+          ? '<p>La canción ya puede consultarse en la biblioteca pública.</p>'
+          : '<p>La canción permanece privada hasta que la publiques.</p>'}
+      `;
     } catch (error) {
       errorBox.hidden = false;
-      errorBox.innerHTML = `<strong>No se pudo generar la exportación.</strong><p>${escapeHTML(error.message)}</p>`;
-      return;
+      errorBox.innerHTML = `<strong>No se pudo guardar la canción.</strong><p>${escapeHTML(error.message)}</p>`;
+    } finally {
+      submitButton.disabled = false;
+      submitButton.textContent = draft.existingId ? "Guardar cambios" : "Guardar canción";
     }
-
-    successBox.hidden = false;
-    successBox.innerHTML = `
-      <strong>Archivos generados.</strong>
-      <p>Se descargaron <code>${escapeHTML(id)}.cho</code> y <code>${escapeHTML(id)}.json</code>.
-      Copiá el <code>.cho</code> a <code>assets/songs/</code> y agregá el objeto JSON a <code>assets/data/catalog.json</code>.
-      El sitio estático no incorpora la canción automáticamente.</p>
-      <details>
-        <summary>Metadatos JSON generados</summary>
-        <pre>${escapeHTML(JSON.stringify(metadata.metadata, null, 2))}</pre>
-      </details>
-    `;
   });
 
   function renderSectionsEditor(editorContainer, currentDraft) {
@@ -786,7 +850,7 @@ function updatePreview(container, draft) {
 
 function bindMetadata(form, draft, container, history, recordTextMutation) {
   syncMetadata(form, draft);
-  form.querySelectorAll("input, textarea").forEach((field) => {
+  form.querySelectorAll("input, textarea, select").forEach((field) => {
     field.addEventListener("input", () => {
       syncMetadata(form, draft);
       saveDraft(draft);
@@ -802,6 +866,8 @@ function syncMetadata(form, draft) {
     const field = form.elements[name];
     if (field) draft[name] = field.value;
   }
+  const statusField = form.elements.status;
+  if (statusField) draft.status = statusField.value;
 }
 
 function validateSong(draft) {

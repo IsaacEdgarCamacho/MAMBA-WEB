@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 import {
   createSafeSongId,
@@ -753,4 +754,68 @@ test("ChordPro import round-trips through preview and export", () => {
   assert.match(preview, /Corazón/);
   assert.match(preview, /Estribillo/);
   assert.doesNotMatch(preview, /\{(?:start_of_|end_of_|title|artist)/);
+});
+
+test("generated ChordPro preserves tuning and capo metadata", () => {
+  const source = generateChordPro({
+    title: "Canción original",
+    artist: "Artista original",
+    key: "G",
+    tuning: "E A D G B E",
+    capo: 3,
+    sections: [{
+      type: "verse",
+      lines: [{ text: "Letra original", chords: [{ id: "1", name: "G", offset: 0 }] }],
+    }],
+  });
+  assert.match(source, /\{tuning: E A D G B E\}/);
+  assert.match(source, /\{capo: 3\}/);
+  assert.match(source, /\[G\]Letra original/);
+});
+
+test("existing-song editor update uses UUID and not creation", async () => {
+  const editor = await readFile(new URL("../assets/js/song-editor/song-editor.js", import.meta.url), "utf8");
+  const repository = await readFile(new URL("../assets/js/catalog/supabase-song.repository.js", import.meta.url), "utf8");
+  assert.match(editor, /draft\.existingId\s*\?\s*await repository\.updateSong/);
+  assert.match(repository, /\.update\(payload\)\.eq\("id", id\)/);
+  assert.doesNotMatch(repository, /\.insert\(payload\).*\.eq\("id"/);
+});
+
+test("administrative lifecycle uses status updates and delete is admin-gated by UI", async () => {
+  const main = await readFile(new URL("../assets/js/main.js", import.meta.url), "utf8");
+  const repository = await readFile(new URL("../assets/js/catalog/supabase-song.repository.js", import.meta.url), "utf8");
+  assert.match(main, /if \(!administratorState\.isAdmin\) return/);
+  assert.match(main, /data-delete-song/);
+  assert.match(main, /publishSong/);
+  assert.match(main, /archiveSong/);
+  assert.match(repository, /status:\s*\["draft", "published", "archived"\]/);
+  assert.match(repository, /updateStatus\(id, "published"\)/);
+  assert.match(repository, /updateStatus\(id, "archived"\)/);
+});
+
+test("public interface exposes an accessible sidebar administration entry", async () => {
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(html, /data-admin-open/);
+  assert.match(html, /Administración/);
+  assert.match(html, /data-admin-login-form/);
+  assert.match(html, /name="email"/);
+  assert.match(html, /name="password"/);
+  assert.match(html, /data-session-status/);
+  assert.match(html, /Consulta pública/);
+});
+
+test("administrative UI initializes from auth repository and checks is_admin", async () => {
+  const main = await readFile(new URL("../assets/js/main.js", import.meta.url), "utf8");
+  const auth = await readFile(new URL("../assets/js/auth/auth.repository.js", import.meta.url), "utf8");
+  assert.match(main, /isAdministrator\(session\)/);
+  assert.match(main, /no está registrada como administradora/i);
+  assert.match(main, /renderAdminState\(\{ session: null, isAdmin: false \}\)/);
+  assert.match(main, /authRepository\.signOut\(\)/);
+  assert.match(auth, /rpc\("is_admin"\)/);
+  assert.doesNotMatch(auth, /service_role/);
+});
+
+test("CSS keeps hidden administrative controls and dialog panels hidden", async () => {
+  const styles = await readFile(new URL("../assets/css/styles.css", import.meta.url), "utf8");
+  assert.match(styles, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/);
 });

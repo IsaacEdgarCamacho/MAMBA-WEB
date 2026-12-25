@@ -2,7 +2,7 @@
 
 Aplicación web pública para consultar letras y acordes, repertorios, categorías y artistas.
 
-Versión 1.0 utiliza HTML, CSS y JavaScript nativo. El catálogo se carga desde archivos locales y no usa Supabase, autenticación ni servicios externos.
+Versión 1.1 utiliza HTML, CSS y JavaScript nativo. La biblioteca consulta Supabase y mantiene el catálogo JSON y los archivos `.cho` locales como respaldo de transición.
 
 ## Ejecutar localmente
 
@@ -24,17 +24,17 @@ Abrir `http://localhost:8000`.
 - `assets/js/ui.js`: presentación de listas y estados.
 - `docs/chordpro-format.md`: formato y procedimiento de carga manual.
 
-## Agregar una canción manualmente
+## Administración y persistencia
 
-También se puede crear la canción desde **Agregar canción**:
+Los administradores pueden iniciar sesión desde el control **Administrar**:
 
-1. Completar los metadatos, la letra y los acordes.
-2. Revisar la vista previa y elegir **Guardar canción**.
-3. Copiar el `<id>.cho` descargado a `assets/songs/<id>.cho`.
-4. Agregar el `<id>.json` descargado al arreglo `songs` de `assets/data/catalog.json`.
-5. Servir el proyecto y verificar búsqueda, apertura, acorde y transposición.
+1. Completar metadatos, letra y acordes.
+2. Elegir borrador, publicado o archivado.
+3. Elegir **Guardar canción** o **Guardar cambios**.
+4. Para editar una canción abierta, usar **Editar**.
+5. Publicar, archivar o eliminar desde la ficha cuando exista la sesión administrativa.
 
-El procedimiento completo y las reglas de validación están en [docs/chordpro-format.md](./docs/chordpro-format.md).
+El almacenamiento permanente utiliza Supabase. El flujo completo está documentado en [docs/supabase-setup.md](./docs/supabase-setup.md).
 
 ## Formato mínimo
 

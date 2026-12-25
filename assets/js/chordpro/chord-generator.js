@@ -106,6 +106,8 @@ export function generateChordPro(song) {
     song.genre ? `{genre: ${song.genre}}` : null,
     song.category ? `{category: ${song.category}}` : null,
     `{key: ${song.key}}`,
+    `{tuning: ${song.tuning || "E A D G B E"}}`,
+    song.capo != null ? `{capo: ${song.capo}}` : null,
   ].filter(Boolean);
 
   if (song.observations) metadata.push(`{comment: ${song.observations}}`);

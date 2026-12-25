@@ -4,8 +4,13 @@ import { renderSongView } from "./chordpro/song-view.js";
 import { parseChordPro } from "./chordpro/parser.js";
 import { renderCollection, renderSearchResults, renderSongCards } from "./ui.js";
 import { setupSongEditor } from "./song-editor/song-editor.js";
+import { createAuthRepository, isAdministrator } from "./auth/auth.repository.js";
+import { createSongRepository } from "./catalog/repository.factory.js";
 
 let catalog;
+let authRepository;
+let songRepository;
+let administratorState = { session: null, isAdmin: false };
 const songControlStates = new Map();
 let activeSongScrollTimer = null;
 let activeScrollButton = null;
@@ -50,8 +55,20 @@ function songIdFromHash() {
   return hash.startsWith("cancion/") ? decodeURIComponent(hash.slice("cancion/".length)) : null;
 }
 
+function getEditingSongFromSession() {
+  try {
+    return JSON.parse(sessionStorage.getItem("mamba-editing-song")) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function showRoute(route) {
   stopAutoScroll();
+  if (route === "agregar-cancion" && !administratorState.isAdmin) {
+    window.location.hash = "canciones";
+    return;
+  }
   document.querySelectorAll("[data-view]").forEach((view) => {
     view.hidden = view.dataset.view !== route;
   });
@@ -73,10 +90,12 @@ function showRoute(route) {
   if (route === "cancion") renderSelectedSong();
   if (route === "agregar-cancion") {
     const editorContainer = document.querySelector("[data-song-editor]");
-    if (!editorContainer.dataset.initialized) {
-      setupSongEditor(editorContainer);
-      editorContainer.dataset.initialized = "true";
-    }
+    setupSongEditor(editorContainer, {
+      existingSong: getEditingSongFromSession(),
+      songRepository,
+      authState: administratorState,
+    });
+    editorContainer.dataset.initialized = "true";
   }
 }
 
@@ -230,11 +249,13 @@ async function renderSelectedSong() {
   container.innerHTML = '<div class="song-loading" role="status">Cargando canción…</div>';
 
   try {
-    const filePath = song.file;
-    const source = await loadChordProFile(filePath);
+    const source = song.chordpro_content
+      ? song.chordpro_content
+      : await loadChordProFile(song.file);
     const savedState = songControlStates.get(songId) ?? {};
     const view = renderSongView(song, source, { offset: savedState.offset });
     container.innerHTML = view.html;
+    addAdminSongActions(container, song);
     setupSongTools(container, view.originalKey, savedState);
   } catch (error) {
     container.innerHTML = `<div class="empty-state" role="alert"><h3>No se pudo abrir la canción</h3><p>${escapeHTML(error.message)}</p></div>`;
@@ -343,9 +364,12 @@ function setupSongTools(container, originalKey, state = {}) {
 
   async function rerenderSong() {
     stopScrollTimer();
-    const source = await loadChordProFile(song.file);
+    const source = song.chordpro_content
+      ? song.chordpro_content
+      : await loadChordProFile(song.file);
     const view = renderSongView(song, source, { offset });
     container.innerHTML = view.html;
+    addAdminSongActions(container, song);
     setupSongTools(container, view.originalKey, { offset, fontSize, chordsVisible });
     const sheet = container.querySelector("[data-song-sheet]");
     if (sheet) {
@@ -365,7 +389,169 @@ function escapeHTML(value) {
   })[character]);
 }
 
+function addAdminSongActions(container, song) {
+  if (!administratorState.isAdmin) return;
+  const header = container.querySelector(".song-header");
+  if (!header) return;
+
+  const actions = document.createElement("div");
+  actions.className = "admin-song-actions";
+  actions.innerHTML = `
+    <button class="secondary-button" type="button" data-edit-song>Editar</button>
+    ${song.status === "archived"
+      ? '<button class="primary-button" type="button" data-publish-song>Publicar</button>'
+      : '<button class="secondary-button" type="button" data-archive-song>Archivar</button>'}
+    <button class="secondary-button" type="button" data-delete-song>Eliminar</button>
+  `;
+  header.append(actions);
+
+  actions.querySelector("[data-edit-song]").addEventListener("click", () => {
+    sessionStorage.setItem("mamba-editing-song", JSON.stringify(song));
+    window.location.hash = "agregar-cancion";
+  });
+  actions.querySelector("[data-publish-song]")?.addEventListener("click", () => updateSongStatus(song.id, "published"));
+  actions.querySelector("[data-archive-song]")?.addEventListener("click", () => updateSongStatus(song.id, "archived"));
+  actions.querySelector("[data-delete-song]").addEventListener("click", async () => {
+    if (!window.confirm(`¿Eliminar "${song.title}" de Supabase? Esta acción no se puede deshacer.`)) return;
+    try {
+      await songRepository.deleteSong(song.id);
+      await reloadCatalog();
+      window.location.hash = "canciones";
+    } catch (error) {
+      window.alert(`No se pudo eliminar la canción: ${error.message}`);
+    }
+  });
+}
+
+async function updateSongStatus(id, status) {
+  try {
+    const updated = status === "published"
+      ? await songRepository.publishSong(id)
+      : await songRepository.archiveSong(id);
+    await reloadCatalog();
+    window.location.hash = `cancion/${encodeURIComponent(updated.id)}`;
+  } catch (error) {
+    window.alert(`No se pudo cambiar el estado de la canción: ${error.message}`);
+  }
+}
+
+async function reloadCatalog() {
+  catalog = await getPublicCatalog();
+  renderCatalog();
+}
+
+function setupAdminInterface() {
+  const openButtons = [...document.querySelectorAll("[data-admin-open]")];
+  const dialog = document.querySelector("[data-admin-dialog]");
+  const loginForm = document.querySelector("[data-admin-login-form]");
+  const loginPanel = dialog.querySelector("[data-admin-login-form]");
+  const adminPanel = dialog.querySelector("[data-admin-panel]");
+  const errorBox = dialog.querySelector("[data-admin-error]");
+  const sidebarLabel = document.querySelector("[data-sidebar-admin-label]");
+  const sessionStatus = document.querySelector("[data-session-status]");
+
+  openButtons.forEach((button) => {
+    button.hidden = false;
+    button.addEventListener("click", () => {
+      if (typeof dialog.showModal === "function") dialog.showModal();
+      else dialog.setAttribute("open", "");
+    });
+  });
+
+  dialog.querySelectorAll("[data-admin-close]").forEach((closeButton) => {
+    closeButton.addEventListener("click", () => dialog.close());
+  });
+
+  loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submitButton = loginForm.querySelector("[data-admin-login]");
+    const formData = new FormData(loginForm);
+    submitButton.disabled = true;
+    errorBox.hidden = true;
+    try {
+      const session = await authRepository.signIn(
+        String(formData.get("email")).trim(),
+        String(formData.get("password")),
+      );
+      const isAdmin = await isAdministrator(session);
+      if (!isAdmin) {
+        await authRepository.signOut();
+        loginForm.reset();
+        errorBox.hidden = false;
+        errorBox.innerHTML = "<strong>Acceso limitado.</strong><p>La cuenta inició sesión, pero no está registrada como administradora.</p>";
+        renderAdminState({ session: null, isAdmin: false });
+        return;
+      }
+      renderAdminState({ session, isAdmin: true });
+      loginForm.reset();
+    } catch (error) {
+      errorBox.hidden = false;
+      errorBox.innerHTML = `<strong>No se pudo iniciar sesión.</strong><p>${escapeHTML(error.message)}</p>`;
+    } finally {
+      submitButton.disabled = false;
+    }
+  });
+
+  dialog.querySelector("[data-admin-logout]").addEventListener("click", async () => {
+    try {
+      await authRepository.signOut();
+      renderAdminState({ session: null, isAdmin: false });
+      loginForm.reset();
+      errorBox.hidden = true;
+      dialog.close();
+    } catch (error) {
+      window.alert(`No se pudo cerrar la sesión: ${error.message}`);
+    }
+  });
+
+  dialog.querySelector("[data-admin-new-song]").addEventListener("click", () => {
+    sessionStorage.removeItem("mamba-editing-song");
+    dialog.close();
+    window.location.hash = "agregar-cancion";
+  });
+
+  function renderAdminState({ session, isAdmin }) {
+    const changed = administratorState.isAdmin !== isAdmin;
+    administratorState = { session, isAdmin };
+    loginPanel.hidden = isAdmin;
+    adminPanel.hidden = !isAdmin;
+    openButtons.forEach((button) => {
+      button.hidden = false;
+      if (button.classList.contains("admin-button")) {
+        button.textContent = isAdmin ? "Administrador" : "Administrar";
+      }
+    });
+    if (sidebarLabel) sidebarLabel.textContent = isAdmin ? "Administrador" : "Administración";
+    if (sessionStatus) sessionStatus.textContent = isAdmin ? "Administrador" : "Consulta pública";
+    dialog.querySelector("[data-admin-email]").textContent =
+      session?.user?.email ?? "Administrador";
+    document.querySelectorAll("[data-admin-only]").forEach((element) => {
+      element.hidden = !isAdmin;
+    });
+    if (changed) {
+      void reloadCatalog();
+    }
+  }
+
+  authRepository.onAuthStateChange(renderAdminState);
+  void refreshAdminState();
+
+  async function refreshAdminState() {
+    try {
+      const session = await authRepository.getSession();
+      const isAdmin = await isAdministrator(session);
+      renderAdminState({ session, isAdmin });
+    } catch (error) {
+      console.error(error);
+      renderAdminState({ session: null, isAdmin: false });
+    }
+  }
+}
+
 async function init() {
+  authRepository = createAuthRepository();
+  songRepository = createSongRepository();
+  setupAdminInterface();
   try {
     catalog = await getPublicCatalog();
   } catch (error) {
