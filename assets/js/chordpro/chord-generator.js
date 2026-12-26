@@ -9,7 +9,7 @@ export function createSafeSongId(title) {
 }
 
 export function validateChord(chord) {
-  return /^[A-G](?:#|b)?(?:(?:maj|min|m|M|\+|aug|dim|°|sus(?:2|4)?|add\d*|\d+)*(?:[#b]\d*)?)(?:\/[A-G](?:#|b)?)?$/.test(String(chord).trim());
+  return /^[A-G](?:#|b)?(?:(?:maj|min|m|M|-|\+|aug|dim|°|sus(?:2|4)?|add\d*|\d+)*(?:[#b]\d*)?)(?:\/[A-G](?:#|b)?)?$/.test(String(chord).trim());
 }
 
 export function reconcileChordPositions(chords, oldText, newText) {
@@ -79,6 +79,27 @@ export function insertChordAtOffset(chords, chordName, offset, textLength) {
 }
 
 export function lineWithChordPro(line) {
+  if (line.type === "instrumental" || line.lineType === "instrumental") {
+    const chords = [...(line.chords ?? [])].sort((a, b) => a.offset - b.offset);
+    const legacyOffsets = chords.every((chord, index) =>
+      chord.offset === index * 2
+    );
+    if (legacyOffsets) return chords.map((chord) => `[${chord.name}]`).join(" ");
+
+    let result = "";
+    let previousOffset = 0;
+    for (const [index, chord] of chords.entries()) {
+      const offset = Math.max(0, Number.isInteger(chord.offset) ? chord.offset : 0);
+      if (index > 0) {
+        if (offset === previousOffset) result += " ";
+        else result += " ".repeat(offset - previousOffset);
+      }
+      result += `[${chord.name}]`;
+      previousOffset = offset;
+    }
+    return result;
+  }
+
   let result = "";
   let cursor = 0;
   const uniqueChords = [];
@@ -114,23 +135,54 @@ export function generateChordPro(song) {
 
   const sectionDirectives = {
     introduction: ["start_of_intro", "end_of_intro"],
+    pique: ["start_of_pique", "end_of_pique"],
+    guitar_solo: ["start_of_guitar_solo", "end_of_guitar_solo"],
+    fuga: ["start_of_fuga", "end_of_fuga"],
+    final_fuga: ["start_of_final_fuga", "end_of_final_fuga"],
     verse: ["start_of_verse", "end_of_verse"],
     chorus: ["start_of_chorus", "end_of_chorus"],
     bridge: ["start_of_bridge", "end_of_bridge"],
     outro: ["start_of_outro", "end_of_outro"],
+    final: ["start_of_final", "end_of_final"],
+  };
+  const defaultSectionLabels = {
+    introduction: "Introducción",
+    pique: "Pique",
+    guitar_solo: "Solo guitarra",
+    fuga: "Fuga",
+    final_fuga: "Fuga final",
+    verse: "Verso",
+    chorus: "Estribillo",
+    bridge: "Puente",
+    outro: "Outro",
+    final: "Final",
   };
 
   const body = [];
   for (const section of song.sections) {
-    const meaningfulLines = (section.lines ?? []).filter((line) =>
+    if (!Array.isArray(section.lines) || section.lines.length === 0) continue;
+    const hasMeaningfulContent = section.lines.some((line) =>
       String(line.text ?? "").length > 0
       || (line.chords ?? []).length > 0
     );
-    if (meaningfulLines.length === 0) continue;
+    if (!hasMeaningfulContent) continue;
 
-    const directives = sectionDirectives[section.type] ?? ["start_of_section", "end_of_section"];
-    body.push(`{${directives[0]}}`);
+    const directives = sectionDirectives[section.type]
+      ?? ["start_of_section", "end_of_section"];
+    const visibleLabel = String(section.label ?? "").trim();
+    const defaultLabel = defaultSectionLabels[section.type];
+    const labelSuffix = section.type === "custom"
+      ? visibleLabel || "Sección personalizada"
+      : visibleLabel && visibleLabel !== defaultLabel
+        ? visibleLabel
+        : null;
+    const startDirective = labelSuffix
+      ? `{${directives[0]}: ${labelSuffix}}`
+      : `{${directives[0]}}`;
+    if (section.id) body.push(`{mamba_section_id: ${section.id}}`);
+    body.push(startDirective);
     for (const line of section.lines ?? []) {
+      if (line.id) body.push(`{mamba_line_id: ${line.id}}`);
       body.push(lineWithChordPro(line));
     }
     body.push(`{${directives[1]}}`);

@@ -1379,6 +1379,25 @@ p {
   color: var(--text);
 }
 
+.instrumental-song-line {
+  margin: 4px 0 10px;
+  min-width: max-content;
+}
+
+.instrumental-chords {
+  margin: 0;
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--song-font-size, 18px);
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: pre;
+}
+
+.song-sheet[data-chords-visible="false"] .instrumental-song-line {
+  display: none;
+}
+
 .song-sheet[data-chords-visible="false"] .aligned-chords {
   display: none;
 }
@@ -1721,6 +1740,60 @@ p {
   background: rgb(29 33 31 / 72%);
 }
 
+.editor-section-card[draggable="true"] {
+  cursor: grab;
+}
+
+.editor-section-card.editor-section-dragging {
+  opacity: 0.55;
+  cursor: grabbing;
+}
+
+.editor-section-card.editor-section-drop-target {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgb(202 232 87 / 12%);
+}
+
+.editor-section-order-actions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.editor-section-insertion {
+  display: grid;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.editor-section-insertion-toggle {
+  justify-self: center;
+  border: 0;
+  background: transparent;
+  color: var(--subtle);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.editor-section-insertion-toggle:hover {
+  color: var(--accent);
+}
+
+.editor-section-insertion-form {
+  display: grid;
+  grid-template-columns: minmax(140px, 180px) minmax(180px, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+  padding: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: rgb(29 33 31 / 48%);
+}
+
+.editor-section-insertion-form[hidden] {
+  display: none;
+}
+
 .editor-section-toolbar {
   padding-bottom: 10px;
   border-bottom: 1px solid var(--line-soft);
@@ -1756,6 +1829,34 @@ p {
   resize: vertical;
   white-space: pre-wrap;
   line-height: 1.5;
+}
+
+.editor-line-instrumental {
+  padding: 10px;
+  border: 1px dashed rgb(202 232 87 / 35%);
+  border-radius: 8px;
+  background: rgb(202 232 87 / 4%);
+}
+
+.editor-instrumental-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 34px;
+  color: var(--subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.editor-instrumental-label > span:last-child {
+  font-size: 12px;
+}
+
+.editor-add-line-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-self: start;
 }
 
 .editor-line-instruction {
@@ -2063,6 +2164,10 @@ p {
 
   .editor-section-toolbar select {
     width: 100%;
+  }
+
+  .editor-section-insertion-form {
+    grid-template-columns: 1fr;
   }
 
   .editor-actions {

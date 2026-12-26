@@ -72,12 +72,28 @@ export function renderSongPreview(song, sections) {
 
 export function renderSections(sections, offset = 0, preferFlats = false) {
   let previousSection = null;
+  let previousSectionInstance = null;
   let output = "";
 
   for (const section of sections) {
-    if (section.section && section.section !== previousSection) {
+    const repeatedInstance = section.sectionInstance != null
+      && section.sectionInstance !== previousSectionInstance;
+    if (section.section && (repeatedInstance || (section.sectionInstance == null && section.section !== previousSection))) {
       output += `<h2 class="song-section">${escapeHTML(section.section)}</h2>`;
       previousSection = section.section;
+      previousSectionInstance = section.sectionInstance;
+    }
+
+    if (section.lineType === "instrumental" || section.type === "instrumental") {
+      const chords = (section.chords ?? [])
+        .map((item) => transposeChord(item.chord ?? item.name, offset, preferFlats));
+      if (chords.length === 0) continue;
+      output += `
+        <div class="instrumental-song-line" aria-label="Línea instrumental">
+          <pre class="instrumental-chords">${escapeHTML(chords.join("  "))}</pre>
+        </div>
+      `;
+      continue;
     }
 
     if (section.text === "") {
@@ -129,6 +145,9 @@ export function renderSections(sections, offset = 0, preferFlats = false) {
 function renderDiagrams(sections, offset, preferFlats) {
   const chords = new Set();
   for (const section of sections) {
+    for (const item of section.chords ?? []) {
+      chords.add(transposeChord(item.chord ?? item.name, offset, preferFlats));
+    }
     for (const match of section.text.matchAll(/\[([^\]]+)\]/g)) {
       chords.add(transposeChord(match[1], offset, preferFlats));
     }

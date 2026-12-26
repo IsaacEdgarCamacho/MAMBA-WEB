@@ -8,16 +8,22 @@ import {
 } from "../chordpro/chord-generator.js";
 import { createSongRepository } from "../catalog/repository.factory.js";
 import { cloneEditorState, createEditorHistory, getEditorHistoryAction } from "./editor-history.js";
-import { createLinesFromText, parseChordProImport, splitMarkedSections } from "./bulk-import.js";
+import { createLinesFromText, parseChordProImport, splitMarkedSections, splitPlainTextSections } from "./bulk-import.js";
 
 const draftKey = "mamba-song-editor-draft-v1";
 let selectedEditor = null;
 const sectionLabels = Object.freeze({
   introduction: "Introducción",
+  pique: "Pique",
+  guitar_solo: "Solo guitarra",
+  fuga: "Fuga",
+  final_fuga: "Fuga final",
   verse: "Verso",
   chorus: "Estribillo",
   bridge: "Puente",
   outro: "Outro",
+  final: "Final",
+  custom: "Personalizada",
 });
 const commonChords = Object.freeze([
   "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -44,7 +50,7 @@ export function createEmptyDraft() {
       {
         id: cryptoId(),
         type: "verse",
-        lines: [{ id: cryptoId(), text: "", chords: [] }],
+        lines: [{ id: cryptoId(), type: "lyric", text: "", chords: [] }],
       },
     ],
   };
@@ -97,6 +103,88 @@ function cryptoId() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+export function moveSection(sections, sectionId, direction) {
+  if (!Array.isArray(sections) || !["up", "down"].includes(direction)) return false;
+  const fromIndex = sections.findIndex((section) => section.id === sectionId);
+  if (fromIndex < 0) return false;
+  const toIndex = direction === "up" ? fromIndex - 1 : fromIndex + 1;
+  if (toIndex < 0 || toIndex >= sections.length) return false;
+  const [section] = sections.splice(fromIndex, 1);
+  sections.splice(toIndex, 0, section);
+  return true;
+}
+
+export function moveSectionTo(sections, sectionId, targetIndex) {
+  if (!Array.isArray(sections)) return false;
+  const fromIndex = sections.findIndex((section) => section.id === sectionId);
+  if (fromIndex < 0) return false;
+  const safeIndex = Math.max(0, Math.min(sections.length - 1, Number.isInteger(targetIndex) ? targetIndex : fromIndex));
+  if (fromIndex === safeIndex) return false;
+  const [section] = sections.splice(fromIndex, 1);
+  sections.splice(safeIndex, 0, section);
+  return true;
+}
+
+export function createOrderedSection(type, createId, label = null) {
+  const defaultLabels = {
+    introduction: "Introducción",
+    pique: "Pique",
+    guitar_solo: "Solo guitarra",
+    fuga: "Fuga",
+    final_fuga: "Fuga final",
+    verse: "Verso",
+    chorus: "Estribillo",
+    bridge: "Puente",
+    final: "Final",
+    outro: "Outro",
+    custom: "Sección personalizada",
+  };
+  return {
+    id: createId(),
+    type,
+    label: label || defaultLabels[type] || "Sección",
+    lines: [{ id: createId(), type: "lyric", text: "", chords: [] }],
+  };
+}
+
+export function insertOrderedSection(sections, index, type, createId, label = null) {
+  if (!Array.isArray(sections)) return false;
+  const safeIndex = Math.max(0, Math.min(sections.length, Number.isInteger(index) ? index : sections.length));
+  sections.splice(safeIndex, 0, createOrderedSection(type, createId, label));
+  return true;
+}
+
+function normalizeDraftLines(draft) {
+  const defaultLabels = {
+    introduction: "Introducción",
+    pique: "Pique",
+    guitar_solo: "Solo guitarra",
+    fuga: "Fuga",
+    final_fuga: "Fuga final",
+    verse: "Verso",
+    chorus: "Estribillo",
+    bridge: "Puente",
+    final: "Final",
+    outro: "Outro",
+    custom: "Sección personalizada",
+  };
+  for (const section of draft.sections ?? []) {
+    if (!section.id) section.id = cryptoId();
+    if (!section.label) section.label = defaultLabels[section.type] || "Sección";
+    for (const line of section.lines ?? []) {
+      if (line.type !== "instrumental") line.type = "lyric";
+      if (!Array.isArray(line.chords)) line.chords = [];
+      line.text = typeof line.text === "string" ? line.text : "";
+      if (line.type === "instrumental") line.text = "";
+      for (const chord of line.chords) {
+        if (!chord.id) chord.id = cryptoId();
+        if (typeof chord.offset !== "number") chord.offset = 0;
+        if (typeof chord.needsReview !== "boolean") chord.needsReview = false;
+      }
+    }
+  }
+}
+
 export function setupSongEditor(container, options = {}) {
   if (options.authState && !options.authState.isAdmin) {
     container.innerHTML = '<div class="empty-state" role="alert"><h3>Acceso administrativo requerido</h3><p>Iniciá sesión para crear o editar canciones.</p></div>';
@@ -106,6 +194,7 @@ export function setupSongEditor(container, options = {}) {
   let draft = options.existingSong
     ? createDraftFromExistingSong(options.existingSong)
     : readDraft();
+  normalizeDraftLines(draft);
   if (!options.existingSong) draft.existingId = null;
   const repository = options.songRepository ?? createSongRepository();
   const history = createEditorHistory(draft);
@@ -294,35 +383,9 @@ export function setupSongEditor(container, options = {}) {
       return;
     }
 
-    const markedBlocks = splitMarkedSections(text);
-    const blocks = markedBlocks[0].type === null
-      ? [{ type: bulkSection.value, text: markedBlocks[0].text }]
-      : markedBlocks;
-
-    if (markedBlocks[0].type !== null) {
-      draft.sections = draft.sections.filter((section) =>
-        section.lines.some((line) =>
-          String(line.text ?? "").length > 0
-          || (line.chords ?? []).length > 0
-        ),
-      );
-    }
-
-    for (const block of blocks) {
-      let section = block.type
-        ? draft.sections.find((item) => item.type === block.type)
-        : null;
-      if (!section) {
-        section = { id: cryptoId(), type: block.type ?? bulkSection.value, lines: [] };
-        draft.sections.push(section);
-      }
-      if (section.lines.length === 1
-        && section.lines[0].text === ""
-        && section.lines[0].chords.length === 0) {
-        section.lines = [];
-      }
-      section.lines.push(...createLinesFromText(block.text, cryptoId));
-    }
+    const section = createOrderedSection("verse", cryptoId, "Letra");
+    section.lines = createLinesFromText(text, cryptoId);
+    draft.sections.push(section);
 
     history.push(draft, selectedEditor);
     saveDraft(draft);
@@ -350,11 +413,7 @@ export function setupSongEditor(container, options = {}) {
   window.addEventListener("keydown", container.editorHistoryKeydown, true);
 
   container.querySelector("[data-add-section]").addEventListener("click", () => {
-    draft.sections.push({
-      id: cryptoId(),
-      type: "verse",
-      lines: [{ id: cryptoId(), text: "", chords: [] }],
-    });
+    draft.sections.push(createOrderedSection("verse", cryptoId));
     history.push(draft, selectedEditor);
     saveDraft(draft);
     renderSectionsEditor(container, draft);
@@ -428,13 +487,15 @@ export function setupSongEditor(container, options = {}) {
 
   function renderSectionsEditor(editorContainer, currentDraft) {
     const sectionList = editorContainer.querySelector("[data-editor-sections]");
-    sectionList.innerHTML = currentDraft.sections.map((section, sectionIndex) =>
-      renderSectionCard(
+    sectionList.innerHTML = `
+      ${renderInsertionSlot(0)}
+      ${currentDraft.sections.map((section, sectionIndex) =>
+      `${renderSectionCard(
         section,
         sectionIndex,
         sectionIndex === currentDraft.sections.length - 1,
-      ),
-    ).join("");
+      )}${renderInsertionSlot(sectionIndex + 1)}`,
+    ).join("")}`;
 
     if (selectedEditor) {
       const selectedLine = sectionList.querySelector(
@@ -457,9 +518,117 @@ export function setupSongEditor(container, options = {}) {
     sectionList.querySelectorAll("[data-section-type]").forEach((select) => {
       select.addEventListener("change", () => {
         const section = findSection(currentDraft, select.dataset.sectionId);
+        const defaultLabels = {
+          introduction: "Introducción",
+          pique: "Pique",
+          guitar_solo: "Solo guitarra",
+          fuga: "Fuga",
+          final_fuga: "Fuga final",
+          verse: "Verso",
+          chorus: "Estribillo",
+          bridge: "Puente",
+          final: "Final",
+          outro: "Outro",
+          custom: "Sección personalizada",
+        };
         section.type = select.value;
+        section.label = defaultLabels[section.type] || "Sección";
         history.push(currentDraft, selectedEditor);
         saveDraft(currentDraft);
+        if (section.type === "custom") renderSectionsEditor(editorContainer, currentDraft);
+        updatePreview(editorContainer, currentDraft);
+        updateHistoryButtons();
+      });
+    });
+
+    sectionList.querySelectorAll("[data-custom-section-label]").forEach((input) => {
+      input.addEventListener("input", () => {
+        const section = findSection(currentDraft, input.dataset.sectionId);
+        section.label = input.value;
+        history.push(currentDraft, selectedEditor);
+        saveDraft(currentDraft);
+        updatePreview(editorContainer, currentDraft);
+        updateHistoryButtons();
+      });
+    });
+
+    sectionList.querySelectorAll("[data-move-section]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (!moveSection(currentDraft.sections, button.dataset.sectionId, button.dataset.moveSection)) return;
+        history.push(currentDraft, selectedEditor);
+        saveDraft(currentDraft);
+        renderSectionsEditor(editorContainer, currentDraft);
+        updatePreview(editorContainer, currentDraft);
+        updateHistoryButtons();
+      });
+    });
+
+    sectionList.querySelectorAll("[data-insert-section-at]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const slot = button.closest("[data-insertion-slot]");
+        const typeSelect = slot?.querySelector("[data-insert-section-type]");
+        const labelInput = slot?.querySelector("[data-insert-section-label]");
+        if (!typeSelect) return;
+        const type = typeSelect.value;
+        const label = labelInput?.value.trim();
+        insertOrderedSection(
+          currentDraft.sections,
+          Number(button.dataset.insertSectionAt),
+          type,
+          cryptoId,
+          label || null,
+        );
+        history.push(currentDraft, selectedEditor);
+        saveDraft(currentDraft);
+        renderSectionsEditor(editorContainer, currentDraft);
+        updatePreview(editorContainer, currentDraft);
+        updateHistoryButtons();
+      });
+    });
+
+    sectionList.querySelectorAll("[data-toggle-insertion]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const slot = button.closest("[data-insertion-slot]");
+        const form = slot?.querySelector(".editor-section-insertion-form");
+        if (!form) return;
+        form.hidden = !form.hidden;
+        button.setAttribute("aria-expanded", String(!form.hidden));
+      });
+    });
+
+    sectionList.querySelectorAll("[data-section-card]").forEach((card) => {
+      card.addEventListener("dragstart", (event) => {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", card.dataset.sectionCard);
+        card.classList.add("editor-section-dragging");
+      });
+      card.addEventListener("dragend", () => {
+        card.classList.remove("editor-section-dragging");
+        sectionList.querySelectorAll(".editor-section-drop-target").forEach((item) =>
+          item.classList.remove("editor-section-drop-target")
+        );
+      });
+    });
+
+    sectionList.querySelectorAll("[data-section-card]").forEach((card) => {
+      card.addEventListener("dragover", (event) => {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        card.classList.add("editor-section-drop-target");
+      });
+      card.addEventListener("dragleave", () => {
+        card.classList.remove("editor-section-drop-target");
+      });
+      card.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const sectionId = event.dataTransfer.getData("text/plain");
+        const targetId = card.dataset.sectionCard;
+        if (!sectionId || sectionId === targetId) return;
+        const targetIndex = currentDraft.sections.findIndex((section) => section.id === targetId);
+        if (!moveSectionTo(currentDraft.sections, sectionId, targetIndex)) return;
+        history.push(currentDraft, selectedEditor);
+        saveDraft(currentDraft);
+        renderSectionsEditor(editorContainer, currentDraft);
         updatePreview(editorContainer, currentDraft);
         updateHistoryButtons();
       });
@@ -472,7 +641,7 @@ export function setupSongEditor(container, options = {}) {
           currentDraft.sections.push({
             id: cryptoId(),
             type: "verse",
-            lines: [{ id: cryptoId(), text: "", chords: [] }],
+            lines: [{ id: cryptoId(), type: "lyric", text: "", chords: [] }],
           });
         }
         history.push(currentDraft, selectedEditor);
@@ -486,7 +655,7 @@ export function setupSongEditor(container, options = {}) {
     sectionList.querySelectorAll("[data-add-line]").forEach((button) => {
       button.addEventListener("click", () => {
         const section = findSection(currentDraft, button.dataset.sectionId);
-        const line = { id: cryptoId(), text: "", chords: [] };
+        const line = { id: cryptoId(), type: "lyric", text: "", chords: [] };
         section.lines.push(line);
         selectedEditor = {
           sectionId: section.id,
@@ -504,11 +673,29 @@ export function setupSongEditor(container, options = {}) {
       });
     });
 
+    sectionList.querySelectorAll("[data-add-instrumental-line]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const section = findSection(currentDraft, button.dataset.sectionId);
+        const line = { id: cryptoId(), type: "instrumental", text: "", chords: [] };
+        section.lines.push(line);
+        selectedEditor = {
+          sectionId: section.id,
+          lineId: line.id,
+          offset: 0,
+        };
+        history.push(currentDraft, selectedEditor);
+        saveDraft(currentDraft);
+        renderSectionsEditor(editorContainer, currentDraft);
+        updatePreview(editorContainer, currentDraft);
+        updateHistoryButtons();
+      });
+    });
+
     sectionList.querySelectorAll("[data-add-end-line]").forEach((button) => {
       button.addEventListener("click", () => {
         const lastSection = currentDraft.sections.at(-1);
         if (!lastSection) return;
-        const line = { id: cryptoId(), text: "", chords: [] };
+        const line = { id: cryptoId(), type: "lyric", text: "", chords: [] };
         lastSection.lines.push(line);
         selectedEditor = {
           sectionId: lastSection.id,
@@ -532,7 +719,7 @@ export function setupSongEditor(container, options = {}) {
       button.addEventListener("click", () => {
         const section = findSection(currentDraft, button.dataset.sectionId);
         section.lines = section.lines.filter((line) => line.id !== button.dataset.lineId);
-        if (section.lines.length === 0) section.lines.push({ id: cryptoId(), text: "", chords: [] });
+        if (section.lines.length === 0) section.lines.push({ id: cryptoId(), type: "lyric", text: "", chords: [] });
         history.push(currentDraft, selectedEditor);
         saveDraft(currentDraft);
         renderSectionsEditor(editorContainer, currentDraft);
@@ -567,8 +754,9 @@ export function setupSongEditor(container, options = {}) {
         const section = findSection(currentDraft, textarea.dataset.sectionId);
         const line = section.lines.find((item) => item.id === textarea.dataset.lineId);
         const oldText = line.text;
-        line.chords = reconcileChordPositions(line.chords, oldText, textarea.value);
+        line.type = "lyric";
         line.text = textarea.value;
+        line.chords = reconcileChordPositions(line.chords, oldText, textarea.value);
         saveDraft(currentDraft);
         rememberCursor();
         recordTextMutation();
@@ -619,12 +807,16 @@ export function setupSongEditor(container, options = {}) {
         });
 
         if (!section || !line || !lineElement) return;
-        const cursorOffset = Number.isInteger(textarea?.selectionStart)
-          ? textarea.selectionStart
-          : Number(textarea?.dataset.cursorOffset ?? line.text.length);
-        const validOffset = Number.isInteger(cursorOffset)
-          ? Math.max(0, Math.min(line.text.length, cursorOffset))
-          : line.text.length;
+        const cursorOffset = line.type === "instrumental"
+          ? line.chords.length * 2
+          : Number.isInteger(textarea?.selectionStart)
+            ? textarea.selectionStart
+            : Number(textarea?.dataset.cursorOffset ?? line.text.length);
+        const validOffset = line.type === "instrumental"
+          ? cursorOffset
+          : Number.isInteger(cursorOffset)
+            ? Math.max(0, Math.min(line.text.length, cursorOffset))
+            : line.text.length;
 
         selectedEditor = {
           sectionId: section.id,
@@ -682,7 +874,9 @@ export function setupSongEditor(container, options = {}) {
         if (textarea && button.dataset.endInsert !== "true") {
           selectedEditor.offset = Number(textarea.dataset.cursorOffset ?? selectedEditor.offset);
         }
-        if (selectedEditor.offset > line.text.length) {
+        if (line.type === "instrumental") {
+          if (!selectedEditor.chordId) selectedEditor.offset = line.chords.length * 2;
+        } else if (selectedEditor.offset > line.text.length) {
           selectedEditor.offset = line.text.length;
         }
         if (selectedEditor.chordId) {
@@ -697,7 +891,7 @@ export function setupSongEditor(container, options = {}) {
             line.chords,
             name,
             selectedEditor.offset,
-            line.text.length,
+            line.type === "instrumental" ? Number.MAX_SAFE_INTEGER : line.text.length,
           );
         }
         line.chords.sort((a, b) => a.offset - b.offset);
@@ -791,7 +985,9 @@ function refreshChordChips(container, draft, sectionId, lineId) {
         <button type="button" data-remove-chord data-section-id="${sectionId}" data-line-id="${lineId}" data-chord-id="${chord.id}" aria-label="Eliminar ${escapeHTML(chord.name)}">×</button>
       </span>`,
     ).join("")
-    : "<span class=\"chord-chip-empty\">Sin acordes en esta línea</span>";
+    : line.type === "instrumental"
+      ? "<span class=\"chord-chip-empty\">Sin acordes instrumentales</span>"
+      : "<span class=\"chord-chip-empty\">Sin acordes en esta línea</span>";
 
   host.querySelectorAll("[data-remove-chord]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -875,8 +1071,12 @@ function validateSong(draft) {
   if (!draft.title.trim()) errors.push("El título es obligatorio.");
   if (!draft.artist.trim()) errors.push("El artista es obligatorio.");
   if (!draft.key.trim()) errors.push("La tonalidad original es obligatoria.");
-  if (!draft.sections.some((section) => section.lines.some((line) => line.text.trim()))) {
-    errors.push("Escribí al menos una línea de letra.");
+  if (!draft.sections.some((section) => section.lines.some((line) =>
+    line.type === "instrumental"
+      ? (line.chords ?? []).length > 0
+      : String(line.text ?? "").trim().length > 0
+  ))) {
+    errors.push("Agregá al menos una línea de letra o una línea instrumental con acordes.");
   }
   if (draft.key.trim() && !validateChord(draft.key.trim())) {
     errors.push("La tonalidad original no parece un acorde válido.");
@@ -893,24 +1093,55 @@ function renderField(name, label, type, value, required = false) {
   `;
 }
 
+function renderInsertionSlot(index) {
+  const typeOptions = Object.entries(sectionLabels).map(([value, label]) =>
+    `<option value="${value}">${label}</option>`,
+  ).join("");
+  return `
+    <div class="editor-section-insertion" data-insertion-slot>
+      <button class="editor-section-insertion-toggle" type="button" data-toggle-insertion aria-expanded="false">
+        + Insertar sección aquí
+      </button>
+      <div class="editor-section-insertion-form" hidden>
+        <label>
+          <span>Tipo</span>
+          <select data-insert-section-type>${typeOptions}</select>
+        </label>
+        <label>
+          <span>Nombre visible</span>
+          <input type="text" data-insert-section-label placeholder="Ej.: Verso 2">
+        </label>
+        <button class="secondary-button" type="button" data-insert-section-at="${index}">
+          Insertar
+        </button>
+      </div>
+    </div>
+  `;
+}
+
 function renderSectionCard(section, sectionIndex, isLastSection = false) {
   const typeOptions = Object.entries(sectionLabels).map(([value, label]) =>
     `<option value="${value}"${section.type === value ? " selected" : ""}>${label}</option>`,
   ).join("");
 
   const lines = section.lines.map((line, lineIndex) => `
-    <div class="editor-line">
+    <div class="editor-line${line.type === "instrumental" ? " editor-line-instrumental" : ""}">
       <div class="editor-line-heading">
         <span>Línea ${lineIndex + 1}</span>
         <button class="text-button" type="button" data-remove-line data-section-id="${section.id}" data-line-id="${line.id}">Eliminar línea</button>
       </div>
-      <textarea
-        class="editor-line-text"
-        rows="2"
-        data-line-text
-        data-section-id="${section.id}"
-        data-line-id="${line.id}"
-      >${escapeHTML(line.text)}</textarea>
+      ${line.type === "instrumental"
+        ? `<div class="editor-instrumental-label" aria-label="Línea instrumental">
+            <span class="section-kicker">Línea instrumental</span>
+            <span>Acordes sin letra</span>
+          </div>`
+        : `<textarea
+          class="editor-line-text"
+          rows="2"
+          data-line-text
+          data-section-id="${section.id}"
+          data-line-id="${line.id}"
+        >${escapeHTML(line.text)}</textarea>`}
       <button
         class="line-chord-toggle"
         type="button"
@@ -948,19 +1179,32 @@ function renderSectionCard(section, sectionIndex, isLastSection = false) {
   ` : "";
 
   return `
-    <article class="editor-section-card" data-section-id="${section.id}">
+    <article class="editor-section-card" data-section-card="${section.id}" data-section-id="${section.id}" draggable="true">
       <div class="editor-section-toolbar">
         <label>
           <span>Sección ${sectionIndex + 1}</span>
           <select data-section-type data-section-id="${section.id}">${typeOptions}</select>
         </label>
+        <label class="custom-section-label">
+          <span>Nombre visible</span>
+          <input type="text" data-custom-section-label data-section-id="${section.id}" value="${escapeHTML(section.label ?? "Sección")}" placeholder="Ej.: Verso 2">
+        </label>
+        <div class="editor-section-order-actions">
+          <button class="text-button" type="button" data-move-section="up" data-section-id="${section.id}"${sectionIndex === 0 ? " disabled" : ""}>↑ Subir</button>
+          <button class="text-button" type="button" data-move-section="down" data-section-id="${section.id}"${isLastSection ? " disabled" : ""}>↓ Bajar</button>
+        </div>
         <button class="text-button" type="button" data-remove-section data-section-id="${section.id}">Eliminar sección</button>
       </div>
       <div class="editor-lines">${lines}</div>
       ${endInserter}
-      <button class="secondary-button editor-add-line" type="button" data-add-line data-section-id="${section.id}">
-        Nueva línea
-      </button>
+      <div class="editor-add-line-actions">
+        <button class="secondary-button editor-add-line" type="button" data-add-line data-section-id="${section.id}">
+          Nueva línea
+        </button>
+        <button class="secondary-button editor-add-instrumental-line" type="button" data-add-instrumental-line data-section-id="${section.id}">
+          + Línea instrumental
+        </button>
+      </div>
     </article>
   `;
 }
@@ -985,7 +1229,11 @@ function renderContextualChordInserter() {
 }
 
 function renderChordChips(sectionId, line) {
-  if (!line.chords.length) return '<span class="chord-chip-empty">Sin acordes en esta línea</span>';
+  if (!line.chords.length) {
+    return line.type === "instrumental"
+      ? '<span class="chord-chip-empty">Sin acordes instrumentales</span>'
+      : '<span class="chord-chip-empty">Sin acordes en esta línea</span>';
+  }
   return line.chords.map((chord) => `
     <span class="chord-chip">
       <button type="button" data-edit-chord data-section-id="${sectionId}" data-line-id="${line.id}" data-chord-id="${chord.id}" title="Editar acorde">${escapeHTML(chord.name)} · pos. ${chord.offset}${chord.needsReview ? " · revisar" : ""}</button>

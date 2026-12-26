@@ -12,15 +12,26 @@ const directiveAliases = Object.freeze({
 });
 
 const startSectionLabels = Object.freeze({
+  start_of_introduction: "Introducción",
+  start_of_intro: "Introducción",
+  start_of_pique: "Pique",
+  start_of_guitar_solo: "Solo guitarra",
+  start_of_fuga: "Fuga",
+  start_of_final_fuga: "Fuga final",
   start_of_verse: "Verso",
   start_of_chorus: "Estribillo",
   start_of_bridge: "Puente",
-  start_of_intro: "Introducción",
   start_of_outro: "Outro",
+  start_of_final: "Final",
   start_of_tab: "Tablatura",
 });
 
-const hiddenDirectives = new Set(["comment", "comments"]);
+const hiddenDirectives = new Set([
+  "comment",
+  "comments",
+  "mamba_section_id",
+  "mamba_line_id",
+]);
 const knownMetadataDirectives = new Set([
   "title",
   "subtitle",
@@ -46,6 +57,10 @@ export function parseChordPro(source) {
   const unknownDirectives = [];
   const sections = [];
   let currentSection = null;
+  let currentSectionId = null;
+  let currentSectionInstance = null;
+  let currentLineId = null;
+  let nextSectionInstance = 0;
 
   for (const line of String(source).replace(/\r\n?/g, "\n").split("\n")) {
     const directiveMatch = line.trim().match(directivePattern);
@@ -54,10 +69,29 @@ export function parseChordPro(source) {
       const name = normalizeDirectiveName(rawName);
       const value = directiveMatch[2].trim();
 
-      if (Object.hasOwn(startSectionLabels, name)) currentSection = startSectionLabels[name];
-      else if (name.startsWith("start_of_")) currentSection = value || name.replace("start_of_", "");
-      else if (name.startsWith("end_of_")) currentSection = null;
-      else if (name === "section") currentSection = value || "Sección";
+      if (Object.hasOwn(startSectionLabels, name)) {
+        currentSection = value || startSectionLabels[name];
+        currentSectionInstance = ++nextSectionInstance;
+      }
+      else if (name.startsWith("start_of_")) {
+        currentSection = value || name.replace("start_of_", "");
+        currentSectionInstance = ++nextSectionInstance;
+      }
+      else if (name.startsWith("end_of_")) {
+        currentSection = null;
+        currentSectionId = null;
+        currentSectionInstance = null;
+      }
+      else if (name === "section") {
+        currentSection = value || "Sección";
+        currentSectionInstance = ++nextSectionInstance;
+      }
+      else if (name === "mamba_section_id") {
+        currentSectionId = value || null;
+      }
+      else if (name === "mamba_line_id") {
+        currentLineId = value || null;
+      }
       else if (hiddenDirectives.has(name)) {
         // Los comentarios no forman parte de la letra ni de la ficha.
       }       else if (knownMetadataDirectives.has(name)) {
@@ -75,11 +109,37 @@ export function parseChordPro(source) {
     }
 
     if (line === "") {
-      sections.push({ type: "line", section: currentSection, text: "", chords: [] });
+      sections.push({
+        type: "line",
+        lineType: "lyric",
+        section: currentSection,
+        sectionId: currentSectionId,
+        sectionInstance: currentSectionInstance,
+        lineId: currentLineId,
+        text: "",
+        chords: [],
+      });
+      currentLineId = null;
       continue;
     }
 
-    sections.push({ type: "line", section: currentSection, text: line, chords: parseInlineChords(line) });
+    const inlineChords = parseInlineChords(line);
+    const onlyChords = inlineChords.length > 0
+      && line.replace(/\[([^\]]+)\]/g, "").trim() === "";
+    const parsedChords = onlyChords && hasLegacyChordSpacing(line, inlineChords)
+      ? inlineChords.map((chord, index) => ({ ...chord, position: index * 2 }))
+      : inlineChords;
+    sections.push({
+      type: "line",
+      lineType: onlyChords ? "instrumental" : "lyric",
+      section: currentSection,
+      sectionId: currentSectionId,
+      sectionInstance: currentSectionInstance,
+      lineId: currentLineId,
+      text: onlyChords ? "" : line,
+      chords: parsedChords,
+    });
+    currentLineId = null;
   }
 
   return {
@@ -101,4 +161,15 @@ function parseInlineChords(line) {
     });
   }
   return chords;
+}
+
+function hasLegacyChordSpacing(line, chords) {
+  if (chords.length < 2) return false;
+  const matches = [...line.matchAll(/\[([^\]]+)\]/g)];
+  for (let index = 1; index < matches.length; index += 1) {
+    const previous = matches[index - 1];
+    const separator = line.slice(previous.index + previous[0].length, matches[index].index);
+    if (separator !== " ") return false;
+  }
+  return true;
 }

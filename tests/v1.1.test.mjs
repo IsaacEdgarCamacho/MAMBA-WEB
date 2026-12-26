@@ -14,8 +14,19 @@ import { parseChordPro } from "../assets/js/chordpro/parser.js";
 import { transposeChord } from "../assets/js/chordpro/transposition.js";
 import { renderSections, renderSongPreview } from "../assets/js/chordpro/song-view.js";
 import { createEditorHistory, cloneEditorState, getEditorHistoryAction } from "../assets/js/song-editor/editor-history.js";
-import { createLinesFromText, parseChordProImport, splitMarkedSections } from "../assets/js/song-editor/bulk-import.js";
-import { getSongEndInsertionTarget } from "../assets/js/song-editor/song-editor.js";
+import {
+  createLinesFromText,
+  parseChordProImport,
+  splitMarkedSections,
+  splitPlainTextSections,
+} from "../assets/js/song-editor/bulk-import.js";
+import {
+  getSongEndInsertionTarget,
+  moveSection,
+  moveSectionTo,
+  insertOrderedSection,
+  createOrderedSection,
+} from "../assets/js/song-editor/song-editor.js";
 import {
   createExportMetadata,
   validateChordProExport,
@@ -754,6 +765,471 @@ test("ChordPro import round-trips through preview and export", () => {
   assert.match(preview, /Corazón/);
   assert.match(preview, /Estribillo/);
   assert.doesNotMatch(preview, /\{(?:start_of_|end_of_|title|artist)/);
+});
+
+test("instrumental introduction is represented as an explicit line", () => {
+  const draft = {
+    title: "Introducción instrumental",
+    artist: "MAMBA",
+    key: "C",
+    sections: [{
+      type: "introduction",
+      lines: [{ id: "intro-1", type: "instrumental", text: "", chords: [
+        { id: "chord-1", name: "C", offset: 0 },
+        { id: "chord-2", name: "G", offset: 2 },
+      ] }],
+    }],
+  };
+  const source = generateChordPro(draft);
+  assert.match(source, /\{start_of_intro\}/);
+  assert.match(source, /\[C\] \[G\]/);
+});
+
+test("instrumental line accepts multiple chords without text", () => {
+  let line = { id: "line-1", type: "instrumental", text: "", chords: [] };
+  line.chords = insertChordAtOffset(line.chords, "C", 0, Number.MAX_SAFE_INTEGER);
+  line.chords = insertChordAtOffset(line.chords, "G", 2, Number.MAX_SAFE_INTEGER);
+  line.chords = insertChordAtOffset(line.chords, "Am", 4, Number.MAX_SAFE_INTEGER);
+  line.chords = insertChordAtOffset(line.chords, "F", 6, Number.MAX_SAFE_INTEGER);
+  assert.equal(line.text, "");
+  assert.deepEqual(line.chords.map((chord) => chord.name), ["C", "G", "Am", "F"]);
+  assert.equal(lineWithChordPro(line), "[C] [G] [Am] [F]");
+});
+
+test("mixed section combines lyric and instrumental lines", () => {
+  const source = generateChordPro({
+    title: "Mezcla",
+    artist: "MAMBA",
+    key: "C",
+    sections: [{
+      type: "verse",
+      lines: [
+        { type: "lyric", text: "Verso cantado", chords: [{ name: "C", offset: 0 }] },
+        { type: "instrumental", text: "", chords: [{ name: "G", offset: 0 }, { name: "Am", offset: 2 }] },
+      ],
+    }],
+  });
+  assert.match(source, /\[C\]Verso cantado/);
+  assert.match(source, /\[G\] \[Am\]/);
+});
+
+test("instrumental line exports as valid ChordPro", () => {
+  const source = lineWithChordPro({
+    type: "instrumental",
+    text: "",
+    chords: [
+      { name: "F", offset: 6 },
+      { name: "C", offset: 0 },
+      { name: "Am", offset: 4 },
+      { name: "G", offset: 2 },
+    ],
+  });
+  assert.equal(source, "[C] [G] [Am] [F]");
+});
+
+test("instrumental ChordPro line imports and recovers explicitly", () => {
+  let id = 0;
+  const imported = parseChordProImport([
+    "{title: Solo}",
+    "{artist: MAMBA}",
+    "{key: C}",
+    "{start_of_guitar_solo}",
+    "[C] [G] [Am] [F]",
+    "{end_of_guitar_solo}",
+  ].join("\n"), () => String(++id));
+
+  assert.equal(imported.sections[0].type, "guitar_solo");
+  assert.equal(imported.sections[0].lines[0].type, "instrumental");
+  assert.equal(imported.sections[0].lines[0].text, "");
+  assert.deepEqual(
+    imported.sections[0].lines[0].chords.map((chord) => [chord.name, chord.offset]),
+    [["C", 0], ["G", 2], ["Am", 4], ["F", 6]],
+  );
+});
+
+test("instrumental save round-trip preserves metadata and complete line order", () => {
+  let id = 0;
+  const source = generateChordPro({
+    title: "Persistencia",
+    artist: "MAMBA",
+    genre: "Rock",
+    category: "Ensayo",
+    key: "G",
+    tuning: "Drop D",
+    capo: 2,
+    sections: [
+      {
+        type: "introduction",
+        lines: [{ type: "instrumental", text: "", chords: [{ name: "G", offset: 0 }, { name: "D", offset: 2 }] }],
+      },
+      {
+        type: "verse",
+        lines: [{ type: "lyric", text: "Letra completa", chords: [{ name: "C", offset: 0 }] }],
+      },
+    ],
+  });
+  const imported = parseChordProImport(source, () => String(++id));
+  assert.deepEqual(imported.metadata.key, "G");
+  assert.deepEqual(imported.sections.map((section) => section.type), ["introduction", "verse"]);
+  assert.equal(imported.sections[0].lines[0].type, "instrumental");
+  assert.equal(imported.sections[1].lines[0].text, "Letra completa");
+  assert.equal(source.includes("{tuning: Drop D}"), true);
+  assert.equal(source.includes("{capo: 2}"), true);
+});
+
+test("instrumental and lyric mutations remain undoable and redoable", () => {
+  const initial = {
+    sections: [{
+      type: "verse",
+      lines: [{ id: "1", type: "instrumental", text: "", chords: [] }],
+    }],
+  };
+  const history = createEditorHistory(initial);
+  const withChords = {
+    sections: [{
+      type: "verse",
+      lines: [{
+        id: "1",
+        type: "instrumental",
+        text: "",
+        chords: [
+          { id: "c1", name: "C", offset: 0 },
+          { id: "c2", name: "G", offset: 2 },
+        ],
+      }],
+    }],
+  };
+  assert.equal(history.push(withChords), true);
+  const undone = history.undo(withChords);
+  assert.equal(undone.draft.sections[0].lines[0].chords.length, 0);
+  const redone = history.redo(initial);
+  assert.deepEqual(redone.draft.sections[0].lines[0].chords.map((chord) => chord.name), ["C", "G"]);
+});
+
+test("section can move upward without changing its lines or identifier", () => {
+  const sections = [
+    createOrderedSection("introduction", () => "intro"),
+    createOrderedSection("verse", () => "verse"),
+  ];
+  assert.equal(moveSection(sections, "verse", "up"), true);
+  assert.deepEqual(sections.map((section) => section.id), ["verse", "intro"]);
+  assert.equal(sections[0].lines[0].type, "lyric");
+});
+
+test("section can move downward", () => {
+  const sections = [
+    createOrderedSection("introduction", () => "intro"),
+    createOrderedSection("pique", () => "pique"),
+  ];
+  assert.equal(moveSection(sections, "intro", "down"), true);
+  assert.deepEqual(sections.map((section) => section.id), ["pique", "intro"]);
+});
+
+test("section inserts at an intermediate position", () => {
+  const sections = [
+    createOrderedSection("introduction", () => "intro"),
+    createOrderedSection("fuga", () => "fuga"),
+  ];
+  assert.equal(insertOrderedSection(sections, 1, "pique", () => "pique", "Pique central"), true);
+  assert.deepEqual(sections.map((section) => section.id), ["intro", "pique", "fuga"]);
+  assert.equal(sections[1].label, "Pique central");
+});
+
+test("plain pasted letter stays in one section and preserves every line break", () => {
+  const blocks = splitPlainTextSections("Primera estrofa\nlínea dos\n\nSegunda estrofa");
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, "verse");
+  assert.equal(blocks[0].label, "Letra");
+  assert.equal(blocks[0].text, "Primera estrofa\nlínea dos\n\nSegunda estrofa");
+});
+
+test("same section type can repeat as independent sections", () => {
+  const sections = [];
+  insertOrderedSection(sections, 0, "verse", () => "verse-1", "Verso 1");
+  insertOrderedSection(sections, 1, "verse", () => "verse-2", "Verso 2");
+  assert.deepEqual(sections.map((section) => [section.type, section.id, section.label]), [
+    ["verse", "verse-1", "Verso 1"],
+    ["verse", "verse-2", "Verso 2"],
+  ]);
+});
+
+test("letter and instrumental sections interleave in exact free order", () => {
+  const types = ["introduction", "verse", "pique", "chorus", "guitar_solo", "verse", "fuga", "final_fuga"];
+  let id = 0;
+  const sections = types.map((type, index) =>
+    createOrderedSection(type, () => `section-${++id}`, type === "verse" && index === 5 ? "Verso 2" : null)
+  );
+  assert.deepEqual(sections.map((section) => section.type), types);
+  assert.equal(sections[5].label, "Verso 2");
+});
+
+test("ordered sections and custom titles round-trip through ChordPro", () => {
+  let id = 0;
+  const source = generateChordPro({
+    title: "Orden libre",
+    artist: "MAMBA",
+    key: "C",
+    sections: [
+      { id: "1", type: "introduction", label: "Introducción", lines: [{ type: "instrumental", text: "", chords: [{ name: "C", offset: 0 }] }] },
+      { id: "2", type: "verse", label: "Verso", lines: [{ type: "lyric", text: "Primera letra", chords: [{ name: "G", offset: 0 }] }] },
+      { id: "3", type: "pique", label: "Pique", lines: [{ type: "instrumental", text: "", chords: [{ name: "Am", offset: 0 }] }] },
+      { id: "4", type: "chorus", label: "Estribillo", lines: [{ type: "lyric", text: "Estribillo", chords: [{ name: "F", offset: 0 }] }] },
+      { id: "5", type: "guitar_solo", label: "Solo guitarra", lines: [{ type: "instrumental", text: "", chords: [{ name: "C", offset: 0 }] }] },
+      { id: "6", type: "verse", label: "Verso 2", lines: [{ type: "lyric", text: "Segunda letra", chords: [{ name: "G", offset: 0 }] }] },
+      { id: "7", type: "fuga", label: "Fuga", lines: [{ type: "instrumental", text: "", chords: [{ name: "D", offset: 0 }] }] },
+      { id: "8", type: "final_fuga", label: "Fuga final", lines: [{ type: "instrumental", text: "", chords: [{ name: "C", offset: 0 }] }] },
+    ],
+  });
+  const imported = parseChordProImport(source, () => `import-${++id}`);
+  assert.deepEqual(
+    imported.sections.map((section) => [section.type, section.label]),
+    [
+      ["introduction", "Introducción"],
+      ["verse", "Verso"],
+      ["pique", "Pique"],
+      ["chorus", "Estribillo"],
+      ["guitar_solo", "Solo guitarra"],
+      ["verse", "Verso 2"],
+      ["fuga", "Fuga"],
+      ["final_fuga", "Fuga final"],
+    ],
+  );
+});
+
+test("moving sections remains undoable and redoable", () => {
+  const sections = [
+    createOrderedSection("introduction", () => "intro"),
+    createOrderedSection("verse", () => "verse"),
+  ];
+  const history = createEditorHistory({ sections });
+  const moved = cloneEditorState({ sections });
+  moveSection(moved.sections, "verse", "up");
+  history.push(moved);
+  const undone = history.undo(moved);
+  assert.deepEqual(undone.draft.sections.map((section) => section.id), ["intro", "verse"]);
+  const redone = history.redo(undone.draft);
+  assert.deepEqual(redone.draft.sections.map((section) => section.id), ["verse", "intro"]);
+});
+
+test("section structure is saveable without loss of identifiers lines or labels", () => {
+  const sections = [
+    createOrderedSection("verse", () => "verse-1", "Verso 1"),
+    createOrderedSection("guitar_solo", () => "solo-1", "Solo final"),
+  ];
+  sections[0].lines = [{ id: "line-1", type: "lyric", text: "Letra", chords: [{ id: "chord-1", name: "C", offset: 0 }] }];
+  sections[1].lines = [{ id: "line-2", type: "instrumental", text: "", chords: [{ id: "chord-2", name: "G", offset: 0 }] }];
+  const draft = { title: "Guardar", artist: "MAMBA", key: "C", sections };
+  const source = generateChordPro(draft);
+  let id = 0;
+  const restored = parseChordProImport(source, () => `new-${++id}`);
+  assert.deepEqual(restored.sections.map((section) => [section.type, section.label]), [
+    ["verse", "Verso 1"],
+    ["guitar_solo", "Solo final"],
+  ]);
+  assert.equal(restored.sections[0].lines[0].text, "Letra");
+  assert.equal(restored.sections[1].lines[0].type, "instrumental");
+});
+
+test("legacy ordered-less songs remain compatible", () => {
+  let id = 0;
+  const imported = parseChordProImport([
+    "{title: Anterior}",
+    "{artist: MAMBA}",
+    "{key: C}",
+    "{start_of_verse}",
+    "[C]Canción anterior",
+    "{end_of_verse}",
+  ].join("\n"), () => String(++id));
+  assert.equal(imported.sections[0].type, "verse");
+  assert.equal(imported.sections[0].lines[0].text, "Canción anterior");
+  assert.equal(imported.sections[0].label, "Verso");
+});
+
+test("legacy lyric lines remain compatible with instrumental model", () => {
+  let id = 0;
+  const imported = parseChordProImport([
+    "{title: Canción anterior}",
+    "{artist: MAMBA}",
+    "{key: C}",
+    "{start_of_verse}",
+    "[C]Letra anterior",
+    "{end_of_verse}",
+  ].join("\n"), () => String(++id));
+  assert.equal(imported.sections[0].lines[0].type, "lyric");
+  assert.equal(imported.sections[0].lines[0].text, "Letra anterior");
+  assert.deepEqual(imported.sections[0].lines[0].chords.map((chord) => chord.name), ["C"]);
+});
+
+test("drag-style section movement supports exact free positions in both directions", () => {
+  const sections = [
+    createOrderedSection("introduction", () => "intro"),
+    createOrderedSection("verse", () => "verse"),
+    createOrderedSection("pique", () => "pique"),
+  ];
+  assert.equal(moveSectionTo(sections, "intro", 2), true);
+  assert.deepEqual(sections.map((section) => section.id), ["verse", "pique", "intro"]);
+  assert.equal(moveSectionTo(sections, "intro", 0), true);
+  assert.deepEqual(sections.map((section) => section.id), ["intro", "verse", "pique"]);
+});
+
+test("ChordPro round-trip preserves stable section and line identifiers", () => {
+  const source = generateChordPro({
+    title: "IDs",
+    artist: "MAMBA",
+    key: "C",
+    sections: [{
+      id: "section-stable",
+      type: "verse",
+      label: "Verso 1",
+      lines: [{ id: "line-stable", type: "lyric", text: "Letra", chords: [{ name: "C", offset: 0 }] }],
+    }],
+  });
+  const imported = parseChordProImport(source, () => "generated-fallback");
+  assert.equal(imported.sections[0].id, "section-stable");
+  assert.equal(imported.sections[0].lines[0].id, "line-stable");
+});
+
+test("consecutive repeated sections render separate section headings", () => {
+  const parsed = parseChordPro([
+    "{start_of_chorus}",
+    "Primero",
+    "{end_of_chorus}",
+    "{start_of_chorus}",
+    "Segundo",
+    "{end_of_chorus}",
+  ].join("\n"));
+  const html = renderSections(parsed.sections, 0, false);
+  assert.equal((html.match(/Estribillo/g) ?? []).length, 2);
+  assert.match(html, /Primero/);
+  assert.match(html, /Segundo/);
+});
+
+test("marked repeated lyrics receive independent differentiated labels", () => {
+  const blocks = splitMarkedSections([
+    "[VERSO]",
+    "Primera",
+    "[VERSO]",
+    "Segunda",
+  ].join("\n"));
+  assert.deepEqual(blocks.map((block) => [block.type, block.label]), [
+    ["verse", undefined],
+    ["verse", "Verso 2"],
+  ]);
+});
+
+test("musical pasted block becomes one letter section without heading heuristics", () => {
+  const text = [
+    "NO PUEDO MAS        E-",
+    "",
+    "TECLADO",
+    "",
+    "E-   B-   C   D   G",
+    "",
+    "E-                    B-",
+    "",
+    "Este dolor me hace sufrir,",
+    "",
+    "C       D       G",
+    "",
+    "estar sin ti ya no es vivir.       BIS",
+    "",
+    "C       D       E-",
+    "",
+    "Amor, quiero volver.",
+    "E-                         A-",
+    "",
+    "No puedo mas vivir sin ti,",
+    "D                  G",
+    "",
+    "la soledad me va a matar.",
+    "",
+    "Em                 D",
+    "",
+    "Que tonto fui, dejarte ir...",
+    "",
+    "C       D       E-",
+    "",
+    "Yo sin tu amor no soy feliz.",
+    "",
+    "SOLO GUITARRA",
+  ].join("\n");
+
+  const blocks = splitPlainTextSections(text);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].label, "Letra");
+
+  let id = 0;
+  const lines = createLinesFromText(text, () => `line-${++id}`);
+  assert.equal(lines.length, text.split("\n").length);
+  assert.equal(lines.some((line) => line.type === "instrumental" && line.text === ""), true);
+  assert.equal(lines.find((line) => line.text === "TECLADO")?.type, "lyric");
+  assert.equal(lines.find((line) => line.text === "SOLO GUITARRA")?.type, "lyric");
+});
+
+test("text import keeps blank lines and chord-only lines individually editable", () => {
+  let id = 0;
+  const lines = createLinesFromText("[C]Este dolor\n\nE-   B-   C\n[C]Sin sufrir", () => `line-${++id}`);
+  assert.equal(lines[0].type, "lyric");
+  assert.equal(lines[0].text, "Este dolor");
+  assert.deepEqual(lines[0].chords.map((chord) => chord.name), ["C"]);
+  assert.equal(lines[1].type, "lyric");
+  assert.equal(lines[1].text, "");
+  assert.deepEqual(lines[2].chords.map((chord) => chord.name), ["E-", "B-", "C"]);
+  assert.equal(lines[2].type, "instrumental");
+  assert.equal(lines[3].text, "Sin sufrir");
+});
+
+test("chords can be inserted and removed on plain text and instrumental lines", () => {
+  let id = 0;
+  const lines = createLinesFromText("Amor\n\nE-   B-", () => `line-${++id}`);
+  lines[0].chords = insertChordAtOffset(lines[0].chords, "C", 2, lines[0].text.length);
+  assert.deepEqual(lines[0].chords.map((chord) => chord.name), ["C"]);
+  assert.equal(lines[0].chords[0].offset, 2);
+  lines[2].chords = lines[2].chords.filter(() => false);
+  assert.equal(lines[2].chords.length, 0);
+  assert.equal(lines[2].type, "instrumental");
+});
+
+test("plain letter with chord-only lines round-trips through ChordPro", () => {
+  let id = 0;
+  const lines = createLinesFromText("[C]Este dolor\n\n[E-] [B-] [C]\nSin ti", () => `line-${++id}`);
+  const source = generateChordPro({
+    title: "Block",
+    artist: "MAMBA",
+    key: "C",
+    sections: [{ id: "letter", type: "verse", label: "Letra", lines }],
+  });
+  const imported = parseChordProImport(source, () => `import-${++id}`);
+  assert.equal(imported.sections.length, 1);
+  assert.equal(imported.sections[0].label, "Letra");
+  assert.deepEqual(
+    imported.sections[0].lines.map((line) => [line.type, line.text]),
+    [["lyric", "Este dolor"], ["lyric", ""], ["instrumental", ""], ["lyric", "Sin ti"]],
+  );
+  assert.deepEqual(imported.sections[0].lines[2].chords.map((chord) => chord.name), ["E-", "B-", "C"]);
+});
+
+test("instrumental and lyric line edits remain undoable and redoable", () => {
+  let id = 0;
+  const initial = {
+    sections: [{
+      id: "letter",
+      type: "verse",
+      label: "Letra",
+      lines: createLinesFromText("Una línea\n\nE-   B-", () => `line-${++id}`),
+    }],
+  };
+  const history = createEditorHistory(initial);
+  const edited = cloneEditorState(initial);
+  edited.sections[0].lines[0].text = "Una línea modificada";
+  edited.sections[0].lines[2].chords = [];
+  assert.equal(history.push(edited), true);
+  const undone = history.undo(edited);
+  assert.equal(undone.draft.sections[0].lines[0].text, "Una línea");
+  assert.equal(undone.draft.sections[0].lines[2].chords.length, 2);
+  const redone = history.redo(undone.draft);
+  assert.equal(redone.draft.sections[0].lines[0].text, "Una línea modificada");
+  assert.equal(redone.draft.sections[0].lines[2].chords.length, 0);
 });
 
 test("generated ChordPro preserves tuning and capo metadata", () => {
