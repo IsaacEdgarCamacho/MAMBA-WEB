@@ -21,11 +21,23 @@ import {
   splitPlainTextSections,
 } from "../assets/js/song-editor/bulk-import.js";
 import {
+  applySectionChordEdit,
+  findSectionChordRange,
+  formatSectionChordText,
+  parseSectionChordText,
+} from "../assets/js/song-editor/section-editor.js";
+import {
+  createDraftFromExistingSong,
+  createEmptyDraft,
   getSongEndInsertionTarget,
+  normalizeCapo,
+  duplicateOrderedSection,
   moveSection,
   moveSectionTo,
+  moveSectionToSlot,
   insertOrderedSection,
   createOrderedSection,
+  validateSong,
 } from "../assets/js/song-editor/song-editor.js";
 import {
   createExportMetadata,
@@ -401,6 +413,20 @@ test("preview alignment covers beginning, middle of word, and multiple chords", 
   assert.match(html, /plain-song-line.*sin acordes/);
 });
 
+test("interactive preview exposes chord selection and clickable line targets", () => {
+  const parsed = parseChordPro([
+    "{mamba_section_id: section-1}",
+    "{start_of_verse}",
+    "{mamba_line_id: line-1}",
+    "[C]Letra [G]aquí",
+    "{end_of_verse}",
+  ].join("\n"));
+  const html = renderSections(parsed.sections, 0, false, { interactive: true });
+
+  assert.match(html, /data-preview-chord[^>]+data-section-id="section-1"[^>]+data-line-id="line-1"/);
+  assert.match(html, /data-preview-line[^>]+data-section-id="section-1"[^>]+data-line-id="line-1"/);
+});
+
 test("preview header and lyric share public representation", () => {
   const source = generateChordPro({
     title: "Mi canción",
@@ -540,6 +566,16 @@ test("history limits snapshots and ignores unchanged states", () => {
     state = history.undo(state)?.draft ?? state;
   }
   assert.ok(state.title);
+});
+
+test("grouped text history restores the latest edit on undo and redo", () => {
+  const initial = { title: "", sections: [] };
+  const history = createEditorHistory(initial);
+  history.push({ title: "A", sections: [] });
+  history.updateCurrent({ title: "ABC", sections: [] });
+
+  assert.deepEqual(history.undo({ title: "ABC", sections: [] })?.draft, initial);
+  assert.deepEqual(history.redo(initial)?.draft, { title: "ABC", sections: [] });
 });
 
 test("history shortcuts recognize Ctrl and Cmd combinations", () => {
@@ -707,6 +743,245 @@ test("valid ChordPro imports metadata, sections and exact offsets", () => {
   assert.equal(imported.sections[0].lines[0].text, "Cuando llega la mañana");
   assert.deepEqual(imported.sections[0].lines[0].chords.map((chord) => [chord.name, chord.offset]), [["C", 0]]);
   assert.deepEqual(imported.sections[0].lines[1].chords.map((chord) => [chord.name, chord.offset]), [["G", 0], ["Am", 19]]);
+});
+
+test("continuous section text preserves pasted lines, Unicode, spaces and chord positions", () => {
+  const section = {
+    id: "section-1",
+    type: "verse",
+    lines: [],
+  };
+  const source = "¡Corazón! [C]\n\n[E-]";
+  const parsed = parseSectionChordText(section, source, () => "generated");
+
+  assert.equal(formatSectionChordText(parsed), source);
+  assert.equal(parsed.lines.length, 3);
+  assert.equal(parsed.lines[0].text, "¡Corazón! ");
+  assert.equal(parsed.lines[0].chords[0].offset, "¡Corazón! ".length);
+  assert.equal(parsed.lines[1].text, "");
+  assert.equal(parsed.lines[2].type, "instrumental");
+  assert.equal(parsed.lines[2].chords[0].name, "E-");
+});
+
+test("shared chord actions insert, replace and delete without losing section structure", () => {
+  const section = {
+    id: "section-1",
+    type: "verse",
+    lines: [
+      {
+        id: "line-1",
+        type: "lyric",
+        text: "Hola mundo",
+        chords: [{ id: "chord-c", name: "C", offset: 0 }],
+      },
+      { id: "line-2", type: "lyric", text: "", chords: [] },
+      {
+        id: "line-3",
+        type: "instrumental",
+        text: "",
+        chords: [{ id: "chord-e", name: "E-", offset: 0 }],
+      },
+    ],
+  };
+  const createId = () => "chord-generated";
+  const inserted = applySectionChordEdit(section, { offset: 8 }, "G", createId);
+
+  assert.equal(formatSectionChordText(inserted.section), "[C]Hola [G]mundo\n\n[E-]");
+  assert.equal(inserted.section.lines[1].id, "line-2");
+  assert.equal(inserted.section.lines[2].chords[0].id, "chord-e");
+  const insertedChord = inserted.section.lines[0].chords.find((chord) => chord.name === "G");
+  assert.deepEqual(findSectionChordRange(inserted.section, insertedChord.id), {
+    start: 8,
+    end: 11,
+  });
+
+  const replaced = applySectionChordEdit(
+    inserted.section,
+    { chordId: insertedChord.id },
+    "Am",
+    createId,
+  );
+  assert.equal(replaced.section.lines[0].chords[1].id, insertedChord.id);
+  assert.equal(replaced.section.lines[0].chords[1].name, "Am");
+  const removed = applySectionChordEdit(
+    replaced.section,
+    { chordId: insertedChord.id },
+    null,
+    createId,
+  );
+  assert.equal(formatSectionChordText(removed.section), "[C]Hola mundo\n\n[E-]");
+  assert.equal(removed.section.lines[0].chords[0].id, "chord-c");
+});
+
+test("editing inline chord notation keeps line and chord identities", () => {
+  const section = {
+    id: "section-1",
+    type: "verse",
+    lines: [{
+      id: "line-1",
+      type: "lyric",
+      text: "Canción",
+      chords: [{ id: "chord-1", name: "C", offset: 0, needsReview: false }],
+    }],
+  };
+  const corrected = parseSectionChordText(section, "[Am]Canción", () => "generated");
+  assert.equal(corrected.lines[0].id, "line-1");
+  assert.equal(corrected.lines[0].chords[0].id, "chord-1");
+  assert.equal(corrected.lines[0].chords[0].name, "Am");
+
+  const removed = parseSectionChordText(corrected, "Canción", () => "generated");
+  assert.equal(removed.lines[0].id, "line-1");
+  assert.deepEqual(removed.lines[0].chords, []);
+});
+
+test("continuous chord edits keep surviving IDs and instrumental offsets stable", () => {
+  const section = {
+    id: "section-1",
+    type: "verse",
+    lines: [
+      {
+        id: "lyric-1",
+        type: "lyric",
+        text: "Canción del sur",
+        chords: [
+          { id: "chord-c", name: "C", offset: 0 },
+          { id: "chord-g", name: "G", offset: 8 },
+        ],
+      },
+      {
+        id: "instrumental-1",
+        type: "instrumental",
+        text: "",
+        chords: [
+          { id: "instrumental-c", name: "C", offset: 0 },
+          { id: "instrumental-g", name: "G", offset: 2 },
+        ],
+      },
+    ],
+  };
+  const source = formatSectionChordText(section);
+  let nextId = 0;
+  const createId = () => `new-${++nextId}`;
+
+  const corrected = parseSectionChordText(section, source.replace("[C]", "[Am]"), createId);
+  assert.equal(corrected.lines[0].chords[0].id, "chord-c");
+  assert.equal(corrected.lines[0].chords[0].name, "Am");
+
+  const deleted = parseSectionChordText(section, source.replace("[C]", ""), createId);
+  assert.deepEqual(
+    deleted.lines[0].chords.map(({ id, name }) => ({ id, name })),
+    [{ id: "chord-g", name: "G" }],
+  );
+  assert.deepEqual(
+    deleted.lines[1].chords.map(({ id, offset }) => ({ id, offset })),
+    [
+      { id: "instrumental-c", offset: 0 },
+      { id: "instrumental-g", offset: 2 },
+    ],
+  );
+
+  const inserted = parseSectionChordText(section, source.replace("[C]", "[F][C]"), createId);
+  assert.notEqual(inserted.lines[0].chords[0].id, "chord-c");
+  assert.deepEqual(
+    inserted.lines[0].chords.slice(1).map(({ id, name }) => ({ id, name })),
+    [
+      { id: "chord-c", name: "C" },
+      { id: "chord-g", name: "G" },
+    ],
+  );
+});
+
+test("editing existing ChordPro preserves comments, directives, IDs and song metadata", () => {
+  const source = [
+    "{title: Canción}",
+    "{artist: Artista}",
+    "{subtitle: Versión en vivo}",
+    "{composer: Compositor}",
+    "{tuning: D A D G B E}",
+    "{capo: 3}",
+    "{start_of_tab}",
+    "{mamba_section_id: section-stable}",
+    "{comment: Afinación alternativa}",
+    "{mamba_line_id: line-stable}",
+    "{custom_directive: Mantener íntegra}",
+    "[C]Letra",
+    "{end_of_tab}",
+  ].join("\n");
+  const imported = parseChordProImport(source, () => "generated");
+  const exported = generateChordPro({
+    ...imported.metadata,
+    ...imported,
+    title: "Canción",
+    artist: "Artista",
+  });
+  const reparsed = parseChordPro(exported);
+
+  assert.equal(imported.sections[0].id, "section-stable");
+  assert.equal(imported.sections[0].lines[0].id, "line-stable");
+  assert.equal(imported.metadata.tuning, "D A D G B E");
+  assert.equal(imported.metadata.capo, "3");
+  assert.match(exported, /\{subtitle: Versión en vivo\}/);
+  assert.match(exported, /\{composer: Compositor\}/);
+  assert.match(exported, /\{comment: Afinación alternativa\}/);
+  assert.match(exported, /\{custom_directive: Mantener íntegra\}/);
+  assert.match(exported, /\{start_of_tab\}/);
+  assert.match(exported, /\{end_of_tab\}/);
+  assert.equal(reparsed.sections.find((line) => line.lineId === "line-stable")?.section, "Tablatura");
+});
+
+test("continuous editing preserves ChordPro metadata, directives, blank lines and offsets", () => {
+  const source = [
+    "{title: Canción}",
+    "{artist: Artista}",
+    "{genre: Rock}",
+    "{category: Clásicos}",
+    "{key: G}",
+    "{tuning: D A D G B E}",
+    "{capo: 3}",
+    "{subtitle: Versión en vivo}",
+    "{start_of_verse: Verso 2}",
+    "{mamba_section_id: section-stable}",
+    "{comment: Afinación alternativa}",
+    "{mamba_line_id: line-stable}",
+    "{custom_directive: Mantener íntegra}",
+    "[C]Hola [G]mundo",
+    "",
+    "{mamba_line_id: instrumental-stable}",
+    "[E-]",
+    "{end_of_verse}",
+  ].join("\n");
+  let nextId = 0;
+  const createId = () => `generated-${++nextId}`;
+  const imported = parseChordProImport(source, createId);
+  const originalText = formatSectionChordText(imported.sections[0]);
+  imported.sections[0] = parseSectionChordText(
+    imported.sections[0],
+    originalText.replace("[G]", "[Am]"),
+    createId,
+  );
+  const exported = generateChordPro({ ...imported.metadata, ...imported });
+  const restored = parseChordProImport(exported, createId);
+  const section = restored.sections[0];
+
+  assert.equal(restored.metadata.title, "Canción");
+  assert.equal(restored.metadata.artist, "Artista");
+  assert.equal(restored.metadata.genre, "Rock");
+  assert.equal(restored.metadata.category, "Clásicos");
+  assert.equal(restored.metadata.key, "G");
+  assert.equal(restored.metadata.tuning, "D A D G B E");
+  assert.equal(restored.metadata.capo, "3");
+  assert.equal(section.id, "section-stable");
+  assert.equal(section.lines[0].id, "line-stable");
+  assert.equal(section.lines[1].text, "");
+  assert.equal(section.lines[2].id, "instrumental-stable");
+  assert.equal(section.lines[2].type, "instrumental");
+  assert.deepEqual(section.lines[0].chords.map(({ name, offset }) => [name, offset]), [
+    ["C", 0],
+    ["Am", 5],
+  ]);
+  assert.match(exported, /\{subtitle: Versión en vivo\}/);
+  assert.match(exported, /\{comment: Afinación alternativa\}/);
+  assert.match(exported, /\{custom_directive: Mantener íntegra\}/);
 });
 
 test("brackets in ChordPro metadata are not interpreted as chords", () => {
@@ -935,6 +1210,23 @@ test("section inserts at an intermediate position", () => {
   assert.equal(sections[1].label, "Pique central");
 });
 
+test("section duplication preserves content and assigns fresh identifiers", () => {
+  const source = createOrderedSection("verse", () => "source", "Verso 1");
+  source.lines[0].text = "Letra";
+  source.lines[0].chords = [{ id: "chord-source", name: "C", offset: 0 }];
+  const sections = [source];
+  let nextId = 0;
+
+  assert.equal(duplicateOrderedSection(sections, "source", () => `copy-${++nextId}`), true);
+  assert.equal(sections.length, 2);
+  assert.equal(sections[1].type, source.type);
+  assert.equal(sections[1].label, source.label);
+  assert.equal(sections[1].lines[0].text, source.lines[0].text);
+  assert.notEqual(sections[1].id, source.id);
+  assert.notEqual(sections[1].lines[0].id, source.lines[0].id);
+  assert.notEqual(sections[1].lines[0].chords[0].id, source.lines[0].chords[0].id);
+});
+
 test("plain pasted letter stays in one section and preserves every line break", () => {
   const blocks = splitPlainTextSections("Primera estrofa\nlínea dos\n\nSegunda estrofa");
   assert.equal(blocks.length, 1);
@@ -1070,6 +1362,17 @@ test("drag-style section movement supports exact free positions in both directio
   assert.deepEqual(sections.map((section) => section.id), ["verse", "pique", "intro"]);
   assert.equal(moveSectionTo(sections, "intro", 0), true);
   assert.deepEqual(sections.map((section) => section.id), ["intro", "verse", "pique"]);
+});
+
+test("dragging a section to an insertion slot preserves exact before, between and after positions", () => {
+  const sections = ["intro", "verse", "outro"].map((id) => ({ id }));
+  assert.equal(moveSectionToSlot(sections, "outro", 0), true);
+  assert.deepEqual(sections.map((section) => section.id), ["outro", "intro", "verse"]);
+  assert.equal(moveSectionToSlot(sections, "outro", 2), true);
+  assert.deepEqual(sections.map((section) => section.id), ["intro", "outro", "verse"]);
+  assert.equal(moveSectionToSlot(sections, "intro", sections.length), true);
+  assert.deepEqual(sections.map((section) => section.id), ["outro", "verse", "intro"]);
+  assert.equal(moveSectionToSlot(sections, "intro", sections.length), false);
 });
 
 test("ChordPro round-trip preserves stable section and line identifiers", () => {
@@ -1247,6 +1550,98 @@ test("generated ChordPro preserves tuning and capo metadata", () => {
   assert.match(source, /\{tuning: E A D G B E\}/);
   assert.match(source, /\{capo: 3\}/);
   assert.match(source, /\[G\]Letra original/);
+});
+
+test("new editor drafts default to standard tuning and capo zero", () => {
+  const draft = createEmptyDraft();
+
+  assert.equal(draft.tuning, "E A D G B E");
+  assert.equal(draft.capo, 0);
+});
+
+test("existing-song recovery restores ChordPro tuning and normalizes capo", () => {
+  const draft = createDraftFromExistingSong({
+    id: "song-uuid",
+    title: "Canción",
+    artist: "Artista",
+    chordpro_content: [
+      "{title: Canción}",
+      "{artist: Artista}",
+      "{key: G}",
+      "{tuning: Drop D}",
+      "{capo: 3}",
+      "{start_of_verse}",
+      "Letra",
+      "{end_of_verse}",
+    ].join("\n"),
+  });
+
+  assert.equal(draft.tuning, "Drop D");
+  assert.equal(draft.capo, 3);
+  assert.equal(normalizeCapo("0"), 0);
+  assert.equal(normalizeCapo("3.5"), "3.5");
+});
+
+test("existing-song recovery preserves the demo flag for later updates", () => {
+  const draft = createDraftFromExistingSong({
+    id: "demo-song-uuid",
+    title: "Canción demo",
+    artist: "Artista",
+    demo: true,
+    chordpro_content: [
+      "{title: Canción demo}",
+      "{artist: Artista}",
+      "{key: C}",
+      "{start_of_verse}",
+      "Letra",
+      "{end_of_verse}",
+    ].join("\n"),
+  });
+
+  assert.equal(draft.is_demo, true);
+});
+
+test("song validation rejects unsafe tuning and invalid capo values", () => {
+  const draft = createEmptyDraft();
+  draft.title = "Canción";
+  draft.artist = "Artista";
+  draft.sections[0].lines[0].text = "Letra";
+  assert.deepEqual(validateSong(draft), []);
+
+  draft.capo = -1;
+  assert.ok(validateSong(draft).some((error) => error.includes("capo")));
+  draft.capo = 1.5;
+  assert.ok(validateSong(draft).some((error) => error.includes("capo")));
+  draft.capo = 0;
+  draft.tuning = "Drop D\n{capo: 7}";
+  assert.ok(validateSong(draft).some((error) => error.includes("afinación")));
+});
+
+test("tuning and capo survive editor recovery and ChordPro regeneration", () => {
+  const original = {
+    title: "Afinación",
+    artist: "Artista",
+    key: "D",
+    tuning: "D A D G A D",
+    capo: 0,
+    sections: [{
+      type: "verse",
+      lines: [{ text: "Letra", chords: [{ name: "D", offset: 0 }] }],
+    }],
+  };
+  const source = generateChordPro(original);
+  const recovered = createDraftFromExistingSong({
+    id: "song-tuning-uuid",
+    ...original,
+    chordpro_content: source,
+    status: "draft",
+  });
+
+  assert.match(source, /\{tuning: D A D G A D\}/);
+  assert.match(source, /\{capo: 0\}/);
+  assert.equal(recovered.tuning, original.tuning);
+  assert.equal(recovered.capo, 0);
+  assert.match(generateChordPro(recovered), /\{capo: 0\}/);
 });
 
 test("existing-song editor update uses UUID and not creation", async () => {

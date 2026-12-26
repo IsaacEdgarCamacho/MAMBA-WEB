@@ -55,6 +55,8 @@ function normalizeDirectiveName(name) {
 export function parseChordPro(source) {
   const metadata = {};
   const unknownDirectives = [];
+  const preservedDirectives = [];
+  const sectionDirectives = [];
   const sections = [];
   let currentSection = null;
   let currentSectionId = null;
@@ -72,12 +74,29 @@ export function parseChordPro(source) {
       if (Object.hasOwn(startSectionLabels, name)) {
         currentSection = value || startSectionLabels[name];
         currentSectionInstance = ++nextSectionInstance;
+        sectionDirectives.push({
+          kind: "start",
+          sectionInstance: currentSectionInstance,
+          original: line,
+        });
       }
       else if (name.startsWith("start_of_")) {
         currentSection = value || name.replace("start_of_", "");
         currentSectionInstance = ++nextSectionInstance;
+        sectionDirectives.push({
+          kind: "start",
+          sectionInstance: currentSectionInstance,
+          original: line,
+        });
       }
       else if (name.startsWith("end_of_")) {
+        if (currentSectionInstance != null) {
+          sectionDirectives.push({
+            kind: "end",
+            sectionInstance: currentSectionInstance,
+            original: line,
+          });
+        }
         currentSection = null;
         currentSectionId = null;
         currentSectionInstance = null;
@@ -85,6 +104,11 @@ export function parseChordPro(source) {
       else if (name === "section") {
         currentSection = value || "Sección";
         currentSectionInstance = ++nextSectionInstance;
+        sectionDirectives.push({
+          kind: "start",
+          sectionInstance: currentSectionInstance,
+          original: line,
+        });
       }
       else if (name === "mamba_section_id") {
         currentSectionId = value || null;
@@ -93,15 +117,33 @@ export function parseChordPro(source) {
         currentLineId = value || null;
       }
       else if (hiddenDirectives.has(name)) {
-        // Los comentarios no forman parte de la letra ni de la ficha.
-      }       else if (knownMetadataDirectives.has(name)) {
+        if (name === "comment" || name === "comments") {
+          preservedDirectives.push({
+            sectionInstance: currentSectionInstance,
+            lineIndex: sections.length,
+            original: line,
+          });
+        }
+      } else if (knownMetadataDirectives.has(name)) {
         metadata[name] = value;
+        if (!["title", "artist", "genre", "category", "key", "tuning", "capo"].includes(name)) {
+          preservedDirectives.push({
+            sectionInstance: currentSectionInstance,
+            lineIndex: sections.length,
+            original: line,
+          });
+        }
       } else {
         metadata[name] = value;
         unknownDirectives.push({
           name: rawName,
           normalizedName: name,
           value,
+          original: line,
+        });
+        preservedDirectives.push({
+          sectionInstance: currentSectionInstance,
+          lineIndex: sections.length,
           original: line,
         });
       }
@@ -145,6 +187,8 @@ export function parseChordPro(source) {
   return {
     metadata,
     unknownDirectives,
+    preservedDirectives,
+    sectionDirectives,
     sections,
     original: String(source),
   };

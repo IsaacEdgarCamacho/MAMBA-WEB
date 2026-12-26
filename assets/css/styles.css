@@ -215,7 +215,7 @@ a {
 .sidebar-admin-button {
   display: flex;
   width: calc(100% - 24px);
-  min-height: 42px;
+  min-height: 44px;
   align-items: center;
   gap: 9px;
   margin: 10px 12px 0;
@@ -803,6 +803,8 @@ p {
 .icon-button {
   width: 40px;
   height: 40px;
+  min-width: 44px;
+  min-height: 44px;
   align-items: center;
   justify-content: center;
   border: 1px solid var(--line);
@@ -1530,11 +1532,15 @@ p {
   grid-template-columns: minmax(0, 1fr) minmax(280px, 380px);
   gap: 22px;
   align-items: start;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
 }
 
 .song-editor-form,
 .song-editor-preview {
+  box-sizing: border-box;
+  max-width: 100%;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1545,6 +1551,24 @@ p {
   display: grid;
   gap: 18px;
   padding: 20px;
+}
+
+.song-editor-form button,
+.song-editor-preview [data-preview-chord] {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.song-editor-form input,
+.song-editor-form select,
+.admin-dialog input {
+  box-sizing: border-box;
+  min-height: 44px;
+}
+
+.song-editor-form button {
+  box-sizing: border-box;
+  max-width: 100%;
 }
 
 .song-editor-preview {
@@ -1568,6 +1592,7 @@ p {
 
 .editor-field,
 .editor-section-toolbar label,
+.editor-section-content,
 .chord-inserter label {
   display: grid;
   min-width: 0;
@@ -1576,6 +1601,7 @@ p {
 
 .editor-field > span,
 .editor-section-toolbar label > span,
+.editor-section-content > span,
 .chord-inserter label > span {
   color: var(--muted);
   font-size: 11px;
@@ -1592,6 +1618,7 @@ p {
 .editor-field textarea,
 .editor-section-toolbar select,
 .editor-line-text,
+.editor-section-text,
 .chord-inserter input,
 .chord-inserter select {
   width: 100%;
@@ -1690,6 +1717,7 @@ p {
 .editor-field textarea:focus,
 .editor-section-toolbar select:focus,
 .editor-line-text:focus,
+.editor-section-text:focus,
 .chord-inserter input:focus,
 .chord-inserter select:focus {
   border-color: var(--accent);
@@ -1732,6 +1760,8 @@ p {
 
 .editor-section-card {
   display: grid;
+  box-sizing: border-box;
+  max-width: 100%;
   min-width: 0;
   gap: 12px;
   padding: 14px;
@@ -1740,8 +1770,41 @@ p {
   background: rgb(29 33 31 / 72%);
 }
 
-.editor-section-card[draggable="true"] {
+.editor-section-drag-handle {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #202421;
+  color: var(--muted);
   cursor: grab;
+  font-size: 18px;
+  line-height: 1;
+  touch-action: none;
+  user-select: none;
+}
+
+.editor-section-move {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #202421;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.editor-section-move:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.editor-section-drag-handle:active {
+  cursor: grabbing;
 }
 
 .editor-section-card.editor-section-dragging {
@@ -1754,10 +1817,18 @@ p {
   box-shadow: 0 0 0 2px rgb(202 232 87 / 12%);
 }
 
+.editor-section-insertion-drop-target {
+  border-radius: 8px;
+  background: rgb(202 232 87 / 8%);
+}
+
 .editor-section-order-actions {
   display: flex;
-  gap: 4px;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
+  min-width: 0;
 }
 
 .editor-section-insertion {
@@ -1767,41 +1838,75 @@ p {
 }
 
 .editor-section-insertion-toggle {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
   justify-self: center;
-  border: 0;
-  background: transparent;
-  color: var(--subtle);
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: #202421;
+  color: var(--accent);
   cursor: pointer;
-  font-size: 12px;
+  font-size: 18px;
 }
 
 .editor-section-insertion-toggle:hover {
   color: var(--accent);
-}
-
-.editor-section-insertion-form {
-  display: grid;
-  grid-template-columns: minmax(140px, 180px) minmax(180px, 1fr) auto;
-  gap: 8px;
-  align-items: end;
-  padding: 10px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
-  background: rgb(29 33 31 / 48%);
-}
-
-.editor-section-insertion-form[hidden] {
-  display: none;
+  border-color: var(--accent);
 }
 
 .editor-section-toolbar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  min-width: 0;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--line-soft);
 }
 
+.editor-section-toolbar select,
+.editor-section-toolbar input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.editor-section-content {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.editor-section-text {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 190px;
+  padding: 11px;
+  resize: vertical;
+  color: var(--text);
+  font: 14px/1.7 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  tab-size: 2;
+  white-space: pre-wrap;
+}
+
 .editor-section-toolbar label {
-  grid-template-columns: auto minmax(140px, 180px);
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  min-width: 0;
+}
+
+.editor-section-toolbar > *,
+.editor-chord-toolbar > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .editor-lines {
@@ -1909,7 +2014,8 @@ p {
 }
 
 .chord-chip button:last-child {
-  width: 30px;
+  width: 44px;
+  min-width: 44px;
   color: var(--muted);
 }
 
@@ -1925,6 +2031,59 @@ p {
   align-items: end;
   padding-top: 12px;
   border-top: 1px solid var(--line-soft);
+}
+
+.editor-chord-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 180px) minmax(140px, 1fr) auto auto;
+  gap: 10px;
+  align-items: end;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: rgb(202 232 87 / 3%);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.editor-chord-toolbar label {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+
+.editor-chord-toolbar label > span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.editor-chord-toolbar input,
+.editor-chord-toolbar select {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  box-sizing: border-box;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: none;
+  background: #1d211f;
+  color: var(--text);
+  font: inherit;
+}
+
+.editor-chord-toolbar input:focus,
+.editor-chord-toolbar select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgb(202 232 87 / 10%);
+}
+
+.editor-chord-status {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .contextual-chord-inserter {
@@ -1946,6 +2105,7 @@ p {
   justify-content: center;
   justify-self: start;
   width: max-content;
+  min-width: 44px;
   height: 30px;
   min-height: 30px;
   flex: none;
@@ -2001,7 +2161,7 @@ p {
 }
 
 .editor-actions button {
-  min-height: 42px;
+  min-height: 44px;
 }
 
 .editor-errors,
@@ -2057,7 +2217,7 @@ p {
 }
 
 .admin-button {
-  min-height: 36px;
+  min-height: 44px;
   margin-left: auto;
 }
 
@@ -2081,6 +2241,10 @@ p {
   display: grid;
   gap: 14px;
   padding: 22px;
+}
+
+.admin-dialog button {
+  min-height: 44px;
 }
 
 .admin-dialog-heading {
@@ -2109,20 +2273,25 @@ p {
   margin-left: auto;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1100px) {
   .song-editor-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .song-editor-preview {
     position: static;
     max-height: none;
   }
+
+  .editor-chord-toolbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 620px) {
   .editor-grid,
-  .chord-inserter {
+  .chord-inserter,
+  .editor-chord-toolbar {
     grid-template-columns: 1fr;
   }
 
@@ -2154,7 +2323,7 @@ p {
   }
 
   .editor-section-toolbar {
-    flex-direction: column;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .editor-section-toolbar label {
@@ -2162,12 +2331,12 @@ p {
     grid-template-columns: 1fr;
   }
 
-  .editor-section-toolbar select {
-    width: 100%;
+  .editor-section-order-actions {
+    grid-column: 1;
   }
 
-  .editor-section-insertion-form {
-    grid-template-columns: 1fr;
+  .editor-section-toolbar select {
+    width: 100%;
   }
 
   .editor-actions {
@@ -2175,7 +2344,8 @@ p {
   }
 
   .editor-actions button,
-  .chord-inserter button {
+  .chord-inserter button,
+  .editor-chord-toolbar button {
     width: 100%;
   }
 }

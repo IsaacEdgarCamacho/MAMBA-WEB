@@ -165,23 +165,36 @@ export function parseChordProImport(source, createId) {
   const parsed = parseChordPro(text);
   const sections = [];
   let current = null;
+  let currentKey = Symbol("no-section");
+  const sectionsByInstance = new Map();
+  const preservedDirectives = [];
 
-  for (const entry of parsed.sections) {
-    const sectionChanged = entry.sectionInstance != null
-      ? entry.sectionInstance !== current?.sectionInstance
-      : entry.section !== current?.label;
+  for (const [entryIndex, entry] of parsed.sections.entries()) {
+    const nextKey = entry.sectionInstance ?? null;
+    const hasContent = entry.text !== "" || entry.chords.length > 0;
+    if (
+      nextKey == null
+      && !hasContent
+      && (currentKey !== null || current === null)
+    ) {
+      continue;
+    }
+    const sectionChanged = nextKey !== currentKey;
     if (sectionChanged) {
       if (current) sections.push(current);
-      if (entry.section) current = {
-        id: entry.sectionId || createId(),
-        type: sectionTypeFromLabel(entry.section),
-        label: entry.section,
+      const hasNamedSection = entry.sectionInstance != null;
+      current = {
+        id: hasNamedSection ? entry.sectionId || createId() : createId(),
+        type: hasNamedSection ? sectionTypeFromLabel(entry.section) : "verse",
+        label: hasNamedSection ? entry.section : "Letra",
         sectionInstance: entry.sectionInstance,
+        sourceEntryIndices: [],
         lines: [],
       };
-      else current = null;
+      if (hasNamedSection) sectionsByInstance.set(entry.sectionInstance, current);
+      currentKey = nextKey;
     }
-    if (!current) continue;
+    current.sourceEntryIndices.push(entryIndex);
     if (entry.lineType === "instrumental" && entry.chords.length > 0) {
       current.lines.push({
         id: entry.lineId || createId(),
@@ -247,6 +260,37 @@ export function parseChordProImport(source, createId) {
     throw new Error("No se encontró una sección ChordPro válida.");
   }
 
+  for (const directive of parsed.preservedDirectives ?? []) {
+    const section = directive.sectionInstance == null
+      ? null
+      : sectionsByInstance.get(directive.sectionInstance);
+    if (!section) {
+      if (directive.sectionInstance == null) {
+        preservedDirectives.push({ original: directive.original });
+      }
+      continue;
+    }
+    const beforeLineIndex = section.sourceEntryIndices.filter((index) => index < directive.lineIndex).length;
+    section.preservedDirectives ??= [];
+    section.preservedDirectives.push({
+      beforeLineIndex,
+      original: directive.original,
+    });
+  }
+
+  for (const directive of parsed.sectionDirectives ?? []) {
+    const section = sectionsByInstance.get(directive.sectionInstance);
+    if (!section) continue;
+    if (directive.kind === "start") section.directiveStart = directive.original;
+    else section.directiveEnd = directive.original;
+  }
+
+  const importedSections = sections.map((section) => {
+    section.originalType = section.type;
+    const { sectionInstance, sourceEntryIndices, ...importedSection } = section;
+    return importedSection;
+  });
+
   return {
     metadata: {
       title: parsed.metadata.title ?? "",
@@ -254,9 +298,12 @@ export function parseChordProImport(source, createId) {
       genre: parsed.metadata.genre ?? "",
       category: parsed.metadata.category ?? "",
       key: parsed.metadata.key ?? "C",
+      tuning: parsed.metadata.tuning ?? "E A D G B E",
+      capo: parsed.metadata.capo ?? null,
       observations: "",
     },
-    sections: sections.map(({ label, sectionInstance, ...section }) => ({ ...section, label })),
+    sections: importedSections,
+    preservedDirectives,
   };
 }
 

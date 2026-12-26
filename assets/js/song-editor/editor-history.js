@@ -27,6 +27,9 @@ export function createEditorHistory(initialDraft, limit = 50) {
       future.length = 0;
       return true;
     },
+    updateCurrent(draft) {
+      present = cloneEditorState(draft);
+    },
     undo(currentDraft, cursor = null) {
       if (past.length === 0) return null;
       future.push({ draft: cloneEditorState(present), cursor: cursor ? { ...cursor } : null });

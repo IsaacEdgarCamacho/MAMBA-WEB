@@ -19,6 +19,8 @@ const SONG_COLUMNS = [
 
 export function createSupabaseSongRepository() {
   return {
+    persistenceMode: supabase.persistenceMode === "simulated" ? "simulated" : "supabase",
+
     async listPublished() {
       const { data, error } = await supabase
         .from("songs")
@@ -79,8 +81,8 @@ async function insertOrUpdate(operation, song, id = null) {
     genre: String(song.genre ?? "").trim(),
     category: String(song.category ?? "").trim(),
     musical_key: String(song.key ?? "C").trim() || "C",
-    tuning: String(song.tuning ?? "E A D G B E").trim() || "E A D G B E",
-    capo: song.capo ?? null,
+    tuning: String(song.tuning ?? "E A D G B E") || "E A D G B E",
+    capo: song.capo ?? 0,
     chordpro_content: String(song.chordpro_content ?? ""),
     status: ["draft", "published", "archived"].includes(song.status) ? song.status : "draft",
     is_demo: song.is_demo ?? false,
@@ -116,7 +118,7 @@ export function mapSongFromDatabase(row) {
     category: row.category ?? "",
     key: row.musical_key ?? "C",
     tuning: row.tuning ?? "E A D G B E",
-    capo: row.capo,
+    capo: row.capo ?? 0,
     chordpro_content: row.chordpro_content,
     status: row.status,
     demo: row.is_demo,

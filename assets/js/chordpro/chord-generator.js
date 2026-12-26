@@ -132,6 +132,9 @@ export function generateChordPro(song) {
   ].filter(Boolean);
 
   if (song.observations) metadata.push(`{comment: ${song.observations}}`);
+  for (const directive of song.preservedDirectives ?? []) {
+    if (directive.original) metadata.push(directive.original);
+  }
 
   const sectionDirectives = {
     introduction: ["start_of_intro", "end_of_intro"],
@@ -165,7 +168,8 @@ export function generateChordPro(song) {
       String(line.text ?? "").length > 0
       || (line.chords ?? []).length > 0
     );
-    if (!hasMeaningfulContent) continue;
+    const preservedDirectives = section.preservedDirectives ?? [];
+    if (!hasMeaningfulContent && preservedDirectives.length === 0) continue;
 
     const directives = sectionDirectives[section.type]
       ?? ["start_of_section", "end_of_section"];
@@ -176,16 +180,25 @@ export function generateChordPro(song) {
       : visibleLabel && visibleLabel !== defaultLabel
         ? visibleLabel
         : null;
-    const startDirective = labelSuffix
+    const startDirective = section.originalType === section.type && section.directiveStart
+      ? section.directiveStart
+      : labelSuffix
       ? `{${directives[0]}: ${labelSuffix}}`
       : `{${directives[0]}}`;
     if (section.id) body.push(`{mamba_section_id: ${section.id}}`);
     body.push(startDirective);
-    for (const line of section.lines ?? []) {
+    for (let index = 0; index <= (section.lines ?? []).length; index += 1) {
+      for (const item of preservedDirectives.filter((directive) => directive.beforeLineIndex === index)) {
+        body.push(item.original);
+      }
+      const line = section.lines?.[index];
+      if (!line) continue;
       if (line.id) body.push(`{mamba_line_id: ${line.id}}`);
       body.push(lineWithChordPro(line));
     }
-    body.push(`{${directives[1]}}`);
+    body.push(section.originalType === section.type && section.directiveEnd
+      ? section.directiveEnd
+      : `{${directives[1]}}`);
   }
 
   return `${metadata.join("\n")}\n\n${body.join("\n")}\n`;

@@ -61,16 +61,17 @@ export function renderSongView(song, source, controls = {}) {
   };
 }
 
-export function renderSongPreview(song, sections) {
+export function renderSongPreview(song, sections, options = {}) {
   const title = song.title ? `<h1>${escapeHTML(song.title)}</h1>` : "";
   const artist = song.artist ? `<p>${escapeHTML(song.artist)}</p>` : "";
   const header = title || artist
     ? `<header class="editor-preview-header">${title}${artist}</header>`
     : "";
-  return `${header}<article class="song-sheet editor-preview-sheet">${renderSections(sections, 0, false)}</article>`;
+  return `${header}<article class="song-sheet editor-preview-sheet">${renderSections(sections, 0, false, options)}</article>`;
 }
 
-export function renderSections(sections, offset = 0, preferFlats = false) {
+export function renderSections(sections, offset = 0, preferFlats = false, options = {}) {
+  const interactive = options.interactive === true;
   let previousSection = null;
   let previousSectionInstance = null;
   let output = "";
@@ -86,35 +87,39 @@ export function renderSections(sections, offset = 0, preferFlats = false) {
 
     if (section.lineType === "instrumental" || section.type === "instrumental") {
       const chords = (section.chords ?? [])
-        .map((item) => transposeChord(item.chord ?? item.name, offset, preferFlats));
+        .map((item, index) => interactive
+          ? `<button class="preview-chord" type="button" data-preview-chord data-section-id="${escapeHTML(section.sectionId ?? "")}" data-line-id="${escapeHTML(section.lineId ?? "")}" data-chord-index="${index}" title="Seleccionar acorde ${escapeHTML(item.chord ?? item.name)}">${escapeHTML(transposeChord(item.chord ?? item.name, offset, preferFlats))}</button>`
+          : escapeHTML(transposeChord(item.chord ?? item.name, offset, preferFlats)));
       if (chords.length === 0) continue;
       output += `
-        <div class="instrumental-song-line" aria-label="Línea instrumental">
-          <pre class="instrumental-chords">${escapeHTML(chords.join("  "))}</pre>
+        <div class="instrumental-song-line"${interactive ? previewLineAttributes(section) : ""} aria-label="Línea instrumental">
+          <pre class="instrumental-chords">${chords.join("  ")}</pre>
         </div>
       `;
       continue;
     }
 
     if (section.text === "") {
-      output += '<div class="song-spacer"></div>';
+      output += `<div class="song-spacer"${interactive ? previewLineAttributes(section) : ""}></div>`;
       continue;
     }
 
     const matches = [...section.text.matchAll(/\[([^\]]+)\]/g)];
     if (matches.length === 0) {
-      output += `<div class="plain-song-line">${escapeHTML(section.text)}</div>`;
+      output += `<div class="plain-song-line"${interactive ? previewLineAttributes(section, true) : ""}>${escapeHTML(section.text)}</div>`;
       continue;
     }
 
     let lyric = "";
     let cursor = 0;
     const chordPositions = [];
-    for (const match of matches) {
+    for (const [chordIndex, match] of matches.entries()) {
       lyric += section.text.slice(cursor, match.index);
       chordPositions.push({
         position: lyric.length,
         chord: transposeChord(match[1], offset, preferFlats),
+        originalChord: match[1],
+        chordIndex,
       });
       cursor = match.index + match[0].length;
     }
@@ -128,16 +133,22 @@ export function renderSections(sections, offset = 0, preferFlats = false) {
       } else {
         chordLine += " ".repeat(item.position - lastPosition);
       }
-      chordLine += item.chord;
+      chordLine += interactive
+        ? `<button class="preview-chord" type="button" data-preview-chord data-section-id="${escapeHTML(section.sectionId ?? "")}" data-line-id="${escapeHTML(section.lineId ?? "")}" data-chord-index="${item.chordIndex}" title="Seleccionar acorde ${escapeHTML(item.originalChord)}">${escapeHTML(item.chord)}</button>`
+        : escapeHTML(item.chord);
       lastPosition = item.position + item.chord.length;
     }
 
     output += `
-      <div class="aligned-song-line" aria-label="${escapeHTML(stripChords(section.text))}">
-        <pre class="aligned-chords">${escapeHTML(chordLine)}</pre>
-        <pre class="aligned-lyrics">${escapeHTML(lyric)}</pre>
+      <div class="aligned-song-line"${interactive ? previewLineAttributes(section) : ""} aria-label="${escapeHTML(stripChords(section.text))}">
+        <pre class="aligned-chords">${chordLine}</pre>
+        <pre class="aligned-lyrics"${interactive ? ' data-preview-text' : ""}>${escapeHTML(lyric)}</pre>
       </div>
     `;
+  }
+
+  function previewLineAttributes(section, textTarget = false) {
+    return ` data-preview-line data-section-id="${escapeHTML(section.sectionId ?? "")}" data-line-id="${escapeHTML(section.lineId ?? "")}"${textTarget ? " data-preview-text" : ""}`;
   }
   return output;
 }
