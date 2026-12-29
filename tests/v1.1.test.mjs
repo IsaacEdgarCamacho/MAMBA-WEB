@@ -13,6 +13,8 @@ import {
 import { parseChordPro } from "../assets/js/chordpro/parser.js";
 import { transposeChord } from "../assets/js/chordpro/transposition.js";
 import { renderSections, renderSongPreview } from "../assets/js/chordpro/song-view.js";
+import { selectPublicSongs } from "../assets/js/data.js";
+import { canAccessRoute } from "../assets/js/auth/access-control.js";
 import {
   APPEARANCE_DEFAULTS,
   APPEARANCE_STORAGE_KEY,
@@ -2219,6 +2221,55 @@ test("administrative UI initializes from auth repository and checks is_admin", a
   assert.match(main, /authRepository\.signOut\(\)/);
   assert.match(auth, /rpc\("is_admin"\)/);
   assert.doesNotMatch(auth, /service_role/);
+});
+
+test("public catalog contains only published songs plus the explicitly marked local demo", () => {
+  const visible = selectPublicSongs([
+    { id: "published", status: "published" },
+    { id: "draft-remote", status: "draft" },
+    { id: "archived-remote", status: "archived" },
+  ], [
+    { id: "published", status: "published" },
+    { id: "draft-local", status: "draft" },
+    { id: "archived-local", status: "archived" },
+    { id: "unclassified-local" },
+    { id: "demo-local", demo: true },
+  ]);
+
+  assert.deepEqual(visible.map((song) => song.id), ["published", "demo-local"]);
+});
+
+test("direct administrative routes require a verified administrator state", () => {
+  for (const route of ["administracion", "admin-cancion", "agregar-cancion"]) {
+    assert.equal(canAccessRoute(route, false), false, route);
+    assert.equal(canAccessRoute(route, true), true, route);
+  }
+  for (const route of ["canciones", "cancion", "inicio"]) {
+    assert.equal(canAccessRoute(route, false), true, route);
+  }
+});
+
+test("public and administrative interfaces have separate routes and status filters", async () => {
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const main = await readFile(new URL("../assets/js/main.js", import.meta.url), "utf8");
+  assert.match(html, /data-route="administracion" data-admin-only hidden/);
+  assert.match(html, /data-admin-song-status/);
+  assert.match(html, /data-admin-create-song/);
+  assert.match(html, /id="song-list-genre"/);
+  assert.match(html, /id="song-list-category"/);
+  assert.match(main, /if \(!canAccessRoute\(route, administratorState\.isAdmin\)\)/);
+  assert.match(main, /if \(isAdminRoute\) addAdminSongActions/);
+  assert.match(main, /routeFromHash\(\).*admin-cancion/s);
+  assert.match(main, /sessionStorage\.removeItem\("mamba-editing-song"\)/);
+});
+
+test("RLS migration restricts anonymous reads and administrative writes", async () => {
+  const migration = await readFile(new URL("../supabase/migrations/20261222000000_initial_schema.sql", import.meta.url), "utf8");
+  assert.match(migration, /for select\s+to anon\s+using \(status = 'published'\)/i);
+  assert.match(migration, /for insert\s+to authenticated\s+with check \(\s*public\.is_admin\(\)/i);
+  assert.match(migration, /for update\s+to authenticated\s+using \(public\.is_admin\(\)\)/i);
+  assert.match(migration, /for delete\s+to authenticated\s+using \(public\.is_admin\(\)\)/i);
+  assert.match(migration, /grant select on table public\.songs to anon/i);
 });
 
 test("CSS keeps hidden administrative controls and dialog panels hidden", async () => {

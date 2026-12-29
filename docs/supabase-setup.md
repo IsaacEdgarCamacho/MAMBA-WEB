@@ -17,7 +17,8 @@ No debe agregarse al repositorio una clave `service_role`, clave privada, JWT pr
 - `assets/js/catalog/repository.factory.js`: ofrece repositorios a los módulos visuales sin acoplarlos directamente al SDK.
 - `assets/js/catalog/local-export-repository.js`: mantiene disponible la exportación local como mecanismo de respaldo.
 - `assets/js/song-editor/song-editor.js`: conserva el editor estructurado y genera el ChordPro completo antes de guardarlo.
-- `assets/js/data.js`: combina canciones Supabase publicadas con el catálogo JSON local como respaldo.
+- `assets/js/data.js`: solicita exclusivamente `listPublished()` para la biblioteca pública y combina solo canciones locales publicadas o marcadas explícitamente como demostración.
+- `assets/js/main.js`: mantiene la ruta pública `#canciones` separada de `#administracion`, `#administracion/cancion/<id>` y `#agregar-cancion`. Las rutas administrativas requieren una sesión validada con `public.is_admin()`.
 
 ### Flujo de guardado
 
@@ -40,6 +41,10 @@ La sesión de Supabase usa almacenamiento persistente del navegador y se restaur
 - Administradores: pueden leer todos los estados y ejecutar las operaciones permitidas por las políticas RLS existentes.
 - Nunca se envía `created_by` manualmente.
 - No existe autorización administrativa solo en JavaScript: las políticas RLS siguen siendo la barrera real.
+- La interfaz pública sigue mostrando solo la biblioteca publicada aunque un administrador tenga una sesión activa; las acciones de edición aparecen únicamente en la ruta administrativa.
+- Las rutas administrativas directas se redirigen a la biblioteca hasta que la verificación de sesión y rol termine correctamente.
+
+La aplicación cliente no puede demostrar el estado actual de las políticas de un proyecto Supabase. Esta implementación reutiliza las políticas declaradas en la migración existente y no las modifica; validar políticas desplegadas requiere las consultas de solo lectura descritas más abajo.
 
 ### Ejecución local
 

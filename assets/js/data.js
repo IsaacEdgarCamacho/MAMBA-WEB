@@ -1,35 +1,21 @@
 const catalogUrl = new URL("../data/catalog.json", import.meta.url);
 
 export async function getPublicCatalog() {
-  let localCatalog = await loadLocalCatalog();
+  const localCatalog = await loadLocalCatalog();
   let remoteSongs = [];
   let remoteError = null;
 
   try {
     const { createSongRepository } = await import("./catalog/repository.factory.js");
     const songRepository = createSongRepository();
-    let isAdmin = false;
-    try {
-      const { createAuthRepository, isAdministrator } = await import("./auth/auth.repository.js");
-      const authRepository = createAuthRepository();
-      const session = await authRepository.getSession();
-      isAdmin = await isAdministrator(session);
-    } catch {
-      isAdmin = false;
-    }
-    remoteSongs = isAdmin
-      ? await songRepository.listAll()
-      : await songRepository.listPublished();
+    remoteSongs = await songRepository.listPublished();
   } catch (error) {
     remoteError = error;
   }
 
-  const remoteIds = new Set(remoteSongs.map((song) => song.id));
-  const fallbackSongs = (localCatalog.songs ?? []).filter((song) => !remoteIds.has(song.id));
-
   const catalog = {
     ...localCatalog,
-    songs: [...remoteSongs, ...fallbackSongs],
+    songs: selectPublicSongs(remoteSongs, localCatalog.songs ?? []),
   };
 
   return Object.freeze({
@@ -44,6 +30,16 @@ export async function getPublicCatalog() {
     setEntries: Object.freeze(catalog.setEntries ?? []),
     remoteError,
   });
+}
+
+export function selectPublicSongs(publishedSongs, localSongs = []) {
+  const eligibleRemoteSongs = publishedSongs.filter((song) => song.status === "published");
+  const remoteIds = new Set(eligibleRemoteSongs.map((song) => song.id));
+  const eligibleLocalSongs = localSongs.filter((song) =>
+    song.status === "published" || song.demo === true
+  );
+  const localFallbacks = eligibleLocalSongs.filter((song) => !remoteIds.has(song.id));
+  return [...eligibleRemoteSongs, ...localFallbacks];
 }
 
 async function loadLocalCatalog() {

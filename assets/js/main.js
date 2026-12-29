@@ -5,13 +5,18 @@ import { parseChordPro } from "./chordpro/parser.js";
 import { renderCollection, renderSearchResults, renderSongCards } from "./ui.js";
 import { setupSongEditor } from "./song-editor/song-editor.js";
 import { createAuthRepository, isAdministrator } from "./auth/auth.repository.js";
+import { canAccessRoute } from "./auth/access-control.js";
 import { createSongRepository } from "./catalog/repository.factory.js";
 import { setupAppearanceSettings } from "./appearance-preferences.js";
 
 let catalog;
+let adminSongs = [];
 let authRepository;
 let songRepository;
 let administratorState = { session: null, isAdmin: false };
+let adminLibraryError = null;
+let catalogReloadId = 0;
+let authStateRevision = 0;
 const songControlStates = new Map();
 let activeSongScrollTimer = null;
 let activeScrollButton = null;
@@ -27,12 +32,25 @@ function stopAutoScroll() {
   }
 }
 
-const routes = new Set(["inicio", "repertorios", "canciones", "agregar-cancion", "categorias", "tandas", "artistas", "cancion"]);
+const routes = new Set([
+  "inicio",
+  "repertorios",
+  "canciones",
+  "agregar-cancion",
+  "administracion",
+  "admin-cancion",
+  "categorias",
+  "tandas",
+  "artistas",
+  "cancion",
+]);
 const routeLabels = Object.freeze({
   inicio: "Inicio",
   repertorios: "Repertorios",
-  canciones: "Canciones",
+  canciones: "Biblioteca",
   "agregar-cancion": "Agregar canción",
+  administracion: "Administración",
+  "admin-cancion": "Canción",
   categorias: "Categorías",
   tandas: "Tandas",
   artistas: "Artistas",
@@ -47,12 +65,16 @@ const collectionByRoute = Object.freeze({
 
 function routeFromHash() {
   const hash = window.location.hash.slice(1);
+  if (hash.startsWith("administracion/cancion/")) return "admin-cancion";
   if (hash.startsWith("cancion/")) return "cancion";
-  return routes.has(hash) ? hash : "inicio";
+  return routes.has(hash) ? hash : "canciones";
 }
 
 function songIdFromHash() {
   const hash = window.location.hash.slice(1);
+  if (hash.startsWith("administracion/cancion/")) {
+    return decodeURIComponent(hash.slice("administracion/cancion/".length));
+  }
   return hash.startsWith("cancion/") ? decodeURIComponent(hash.slice("cancion/".length)) : null;
 }
 
@@ -66,8 +88,8 @@ function getEditingSongFromSession() {
 
 function showRoute(route) {
   stopAutoScroll();
-  if (route === "agregar-cancion" && !administratorState.isAdmin) {
-    window.location.hash = "canciones";
+  if (!canAccessRoute(route, administratorState.isAdmin)) {
+    if (window.location.hash !== "#canciones") window.location.hash = "canciones";
     return;
   }
   document.querySelectorAll("[data-view]").forEach((view) => {
@@ -75,7 +97,11 @@ function showRoute(route) {
   });
 
   document.querySelectorAll("[data-route]").forEach((link) => {
-    if (link.dataset.route === route || (route === "cancion" && link.dataset.route === "canciones")) {
+    if (
+      link.dataset.route === route
+      || (route === "cancion" && link.dataset.route === "canciones")
+      || (route === "admin-cancion" && link.dataset.route === "administracion")
+    ) {
       link.setAttribute("aria-current", "page");
     } else {
       link.removeAttribute("aria-current");
@@ -88,7 +114,8 @@ function showRoute(route) {
     : `${routeLabels[route]} — MAMBA`;
   closeNavigation();
 
-  if (route === "cancion") renderSelectedSong();
+  if (route === "cancion" || route === "admin-cancion") renderSelectedSong(route);
+  if (route === "administracion") renderAdminSongList();
   if (route === "agregar-cancion") {
     const editorContainer = document.querySelector("[data-song-editor]");
     setupSongEditor(editorContainer, {
@@ -176,16 +203,73 @@ function renderCatalog() {
   });
 
   renderSongList();
+  populateSongFilters();
 }
 
-function renderSongList(query = "") {
+function renderSongList() {
+  const search = document.querySelector("#song-list-search");
+  const genreFilter = document.querySelector("#song-list-genre");
+  const categoryFilter = document.querySelector("#song-list-category");
+  const query = search?.value ?? "";
   const normalizedQuery = normalizeText(query);
+  const genre = genreFilter?.value ?? "";
+  const category = categoryFilter?.value ?? "";
   const songs = [...(catalog.songs ?? [])]
     .filter((song) => !normalizedQuery
       || normalizeText(song.title).includes(normalizedQuery)
       || normalizeText(song.artist).includes(normalizedQuery))
+    .filter((song) => !genre || song.genre === genre)
+    .filter((song) => !category || song.category === category)
     .sort((a, b) => a.title.localeCompare(b.title, "es"));
   document.querySelector("[data-song-list]").innerHTML = renderSongCards(songs, normalizedQuery);
+}
+
+function populateSongFilters() {
+  const options = [
+    ["#song-list-genre", "genre", "Todos los géneros"],
+    ["#song-list-category", "category", "Todas las categorías"],
+  ];
+  for (const [selector, property, placeholder] of options) {
+    const select = document.querySelector(selector);
+    if (!select) continue;
+    const selected = select.value;
+    const values = [...new Set((catalog.songs ?? [])
+      .map((song) => song[property])
+      .filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, "es"));
+    select.innerHTML = `<option value="">${placeholder}</option>${values.map((value) =>
+      `<option value="${escapeHTML(value)}">${escapeHTML(value)}</option>`
+    ).join("")}`;
+    if (values.includes(selected)) select.value = selected;
+  }
+}
+
+function renderAdminSongList() {
+  const host = document.querySelector("[data-admin-song-list]");
+  if (!host) return;
+  const errorBox = document.querySelector("[data-admin-library-error]");
+  errorBox.hidden = !adminLibraryError;
+  errorBox.textContent = adminLibraryError ?? "";
+  const query = normalizeText(document.querySelector("[data-admin-song-search]")?.value ?? "");
+  const status = document.querySelector("[data-admin-song-status]")?.value ?? "";
+  const statusLabels = { draft: "Borrador", published: "Publicada", archived: "Archivada" };
+  const songs = adminSongs.filter((song) =>
+    (!query || normalizeText(song.title).includes(query) || normalizeText(song.artist).includes(query))
+    && (!status || song.status === status)
+  ).sort((left, right) => left.title.localeCompare(right.title, "es"));
+
+  host.innerHTML = songs.length
+    ? songs.map((song) => `
+      <article class="entity-card admin-song-card">
+        <span class="entity-card-icon"><svg class="icon" aria-hidden="true"><use href="#icon-music"></use></svg></span>
+        <div>
+          <h3>${escapeHTML(song.title)}</h3>
+          <p>${escapeHTML(song.artist)} · ${statusLabels[song.status] ?? "Publicada"}</p>
+        </div>
+        <a class="song-open-link" href="#administracion/cancion/${encodeURIComponent(song.id)}">Abrir</a>
+      </article>
+    `).join("")
+    : '<div class="empty-state" role="status"><h3>No hay canciones para mostrar</h3><p>Probá otro filtro o agregá una canción desde el editor.</p></div>';
 }
 
 function setupSearch() {
@@ -211,7 +295,11 @@ function setupSearch() {
   });
 
   const songListSearch = document.querySelector("#song-list-search");
-  songListSearch.addEventListener("input", () => renderSongList(songListSearch.value));
+  songListSearch.addEventListener("input", renderSongList);
+  document.querySelector("#song-list-genre").addEventListener("change", renderSongList);
+  document.querySelector("#song-list-category").addEventListener("change", renderSongList);
+  document.querySelector("[data-admin-song-search]").addEventListener("input", renderAdminSongList);
+  document.querySelector("[data-admin-song-status]").addEventListener("change", renderAdminSongList);
 }
 
 function setupNavigation() {
@@ -236,18 +324,20 @@ function setupNavigation() {
   document.querySelector(".sidebar-scrim").addEventListener("click", closeNavigation);
 }
 
-async function renderSelectedSong() {
+async function renderSelectedSong(route) {
   stopAutoScroll();
   const songId = songIdFromHash();
   const container = document.querySelector("[data-song-view]");
-  const song = (catalog.songs ?? []).find((item) => item.id === songId);
+  const isAdminRoute = route === "admin-cancion";
+  const songs = isAdminRoute ? adminSongs : catalog.songs ?? [];
+  const song = songs.find((item) => item.id === songId);
 
   if (!song) {
-    container.innerHTML = '<div class="empty-state"><h3>La canción no existe</h3><p>Volvé al catálogo y elegí una canción disponible.</p></div>';
+    container.innerHTML = `<div class="empty-state"><h3>La canción no existe</h3><p>Volvé a ${isAdminRoute ? "administración" : "la biblioteca"} y elegí una canción disponible.</p></div>`;
     return;
   }
 
-  container.innerHTML = '<div class="song-loading" role="status">Cargando canción…</div>';
+  container.innerHTML = `<a class="song-back-link" href="#${isAdminRoute ? "administracion" : "canciones"}">← Volver a ${isAdminRoute ? "administración" : "la biblioteca"}</a><div class="song-loading" role="status">Cargando canción…</div>`;
 
   try {
     const source = song.chordpro_content
@@ -255,8 +345,8 @@ async function renderSelectedSong() {
       : await loadChordProFile(song.file);
     const savedState = songControlStates.get(songId) ?? {};
     const view = renderSongView(song, source, { offset: savedState.offset });
-    container.innerHTML = view.html;
-    addAdminSongActions(container, song);
+    container.innerHTML = `<a class="song-back-link" href="#${isAdminRoute ? "administracion" : "canciones"}">← Volver a ${isAdminRoute ? "administración" : "la biblioteca"}</a>${view.html}`;
+    if (isAdminRoute) addAdminSongActions(container, song);
     setupSongTools(container, view.originalKey, savedState);
   } catch (error) {
     container.innerHTML = `<div class="empty-state" role="alert"><h3>No se pudo abrir la canción</h3><p>${escapeHTML(error.message)}</p></div>`;
@@ -268,7 +358,8 @@ function setupSongTools(container, originalKey, state = {}) {
   let fontSize = state.fontSize ?? 18;
   let chordsVisible = state.chordsVisible ?? true;
   const songId = songIdFromHash();
-  const song = (catalog.songs ?? []).find((item) => item.id === songId);
+  const songs = routeFromHash() === "admin-cancion" ? adminSongs : catalog.songs ?? [];
+  const song = songs.find((item) => item.id === songId);
 
   function saveControlState() {
     songControlStates.set(songId, { offset, fontSize, chordsVisible });
@@ -369,8 +460,9 @@ function setupSongTools(container, originalKey, state = {}) {
       ? song.chordpro_content
       : await loadChordProFile(song.file);
     const view = renderSongView(song, source, { offset });
-    container.innerHTML = view.html;
-    addAdminSongActions(container, song);
+    const isAdminRoute = routeFromHash() === "admin-cancion";
+    container.innerHTML = `<a class="song-back-link" href="#${isAdminRoute ? "administracion" : "canciones"}">← Volver a ${isAdminRoute ? "administración" : "la biblioteca"}</a>${view.html}`;
+    if (isAdminRoute) addAdminSongActions(container, song);
     setupSongTools(container, view.originalKey, { offset, fontSize, chordsVisible });
     const sheet = container.querySelector("[data-song-sheet]");
     if (sheet) {
@@ -417,7 +509,7 @@ function addAdminSongActions(container, song) {
     try {
       await songRepository.deleteSong(song.id);
       await reloadCatalog();
-      window.location.hash = "canciones";
+      window.location.hash = "administracion";
     } catch (error) {
       window.alert(`No se pudo eliminar la canción: ${error.message}`);
     }
@@ -430,15 +522,35 @@ async function updateSongStatus(id, status) {
       ? await songRepository.publishSong(id)
       : await songRepository.archiveSong(id);
     await reloadCatalog();
-    window.location.hash = `cancion/${encodeURIComponent(updated.id)}`;
+    window.location.hash = `administracion/cancion/${encodeURIComponent(updated.id)}`;
   } catch (error) {
     window.alert(`No se pudo cambiar el estado de la canción: ${error.message}`);
   }
 }
 
 async function reloadCatalog() {
-  catalog = await getPublicCatalog();
+  const requestId = ++catalogReloadId;
+  const publicCatalog = await getPublicCatalog();
+  if (requestId !== catalogReloadId) return;
+  catalog = publicCatalog;
   renderCatalog();
+
+  if (!administratorState.isAdmin) {
+    adminSongs = [];
+    adminLibraryError = null;
+    renderAdminSongList();
+    return;
+  }
+
+  try {
+    adminSongs = await songRepository.listAll();
+    adminLibraryError = null;
+  } catch (error) {
+    adminSongs = [];
+    adminLibraryError = `No se pudo cargar el catálogo administrativo: ${error.message}`;
+    console.error(error);
+  }
+  if (requestId === catalogReloadId) renderAdminSongList();
 }
 
 function setupAdminInterface() {
@@ -450,6 +562,7 @@ function setupAdminInterface() {
   const errorBox = dialog.querySelector("[data-admin-error]");
   const sidebarLabel = document.querySelector("[data-sidebar-admin-label]");
   const sessionStatus = document.querySelector("[data-session-status]");
+  const adminRouteLink = document.querySelector('[data-route="administracion"]');
 
   openButtons.forEach((button) => {
     button.hidden = false;
@@ -485,6 +598,8 @@ function setupAdminInterface() {
       }
       renderAdminState({ session, isAdmin: true });
       loginForm.reset();
+      dialog.close();
+      window.location.hash = "administracion";
     } catch (error) {
       errorBox.hidden = false;
       errorBox.innerHTML = `<strong>No se pudo iniciar sesión.</strong><p>${escapeHTML(error.message)}</p>`;
@@ -500,6 +615,8 @@ function setupAdminInterface() {
       loginForm.reset();
       errorBox.hidden = true;
       dialog.close();
+      sessionStorage.removeItem("mamba-editing-song");
+      window.location.hash = "canciones";
     } catch (error) {
       window.alert(`No se pudo cerrar la sesión: ${error.message}`);
     }
@@ -511,7 +628,17 @@ function setupAdminInterface() {
     window.location.hash = "agregar-cancion";
   });
 
-  function renderAdminState({ session, isAdmin }) {
+  dialog.querySelector("[data-admin-dashboard]").addEventListener("click", () => {
+    dialog.close();
+    window.location.hash = "administracion";
+  });
+
+  document.querySelector("[data-admin-create-song]").addEventListener("click", () => {
+    sessionStorage.removeItem("mamba-editing-song");
+    window.location.hash = "agregar-cancion";
+  });
+
+  function renderAdminState({ session, isAdmin, error = null }) {
     const changed = administratorState.isAdmin !== isAdmin;
     administratorState = { session, isAdmin };
     loginPanel.hidden = isAdmin;
@@ -524,45 +651,62 @@ function setupAdminInterface() {
     });
     if (sidebarLabel) sidebarLabel.textContent = isAdmin ? "Administrador" : "Administración";
     if (sessionStatus) sessionStatus.textContent = isAdmin ? "Administrador" : "Consulta pública";
+    if (adminRouteLink) adminRouteLink.hidden = !isAdmin;
     dialog.querySelector("[data-admin-email]").textContent =
       session?.user?.email ?? "Administrador";
     document.querySelectorAll("[data-admin-only]").forEach((element) => {
       element.hidden = !isAdmin;
     });
+    if (error) console.error("Se denegó el acceso administrativo.", error);
+    if (
+      !isAdmin
+      && ["administracion", "admin-cancion", "agregar-cancion"].includes(routeFromHash())
+    ) {
+      sessionStorage.removeItem("mamba-editing-song");
+      window.location.hash = "canciones";
+    }
     if (changed) {
-      void reloadCatalog();
+      if (catalog) void reloadCatalog();
     }
   }
 
-  authRepository.onAuthStateChange(renderAdminState);
-  void refreshAdminState();
+  authRepository.onAuthStateChange((state) => {
+    authStateRevision += 1;
+    renderAdminState(state);
+  });
 
   async function refreshAdminState() {
+    const revision = authStateRevision;
     try {
       const session = await authRepository.getSession();
       const isAdmin = await isAdministrator(session);
+      if (revision !== authStateRevision) return;
       renderAdminState({ session, isAdmin });
     } catch (error) {
       console.error(error);
-      renderAdminState({ session: null, isAdmin: false });
+      if (revision === authStateRevision) {
+        renderAdminState({ session: null, isAdmin: false, error });
+      }
     }
   }
+  return refreshAdminState;
 }
 
 async function init() {
   authRepository = createAuthRepository();
   songRepository = createSongRepository();
   setupAppearanceSettings();
-  setupAdminInterface();
+  const refreshAdminState = setupAdminInterface();
+  await refreshAdminState();
   try {
-    catalog = await getPublicCatalog();
+    await reloadCatalog();
   } catch (error) {
     console.error(error);
     catalog = { songs: [], artists: [], categories: [], genres: [], repertoires: [], sets: [] };
     const mainContent = document.querySelector(".main-content");
     mainContent.insertAdjacentHTML("afterbegin", '<div class="demo-banner" role="alert">No se pudo cargar el índice del catálogo. Verificá <code>assets/data/catalog.json</code>.</div>');
+    renderCatalog();
   }
-  renderCatalog();
   setupSearch();
   setupNavigation();
   showRoute(routeFromHash());

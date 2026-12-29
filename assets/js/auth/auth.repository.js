@@ -17,10 +17,23 @@ export function createAuthRepository() {
       if (error) throw error;
     },
     onAuthStateChange(callback) {
+      let revision = 0;
       return supabase.auth.onAuthStateChange((_event, session) => {
-        Promise.resolve(isAdministrator(session))
-          .then((isAdmin) => callback({ session, isAdmin }))
-          .catch(() => callback({ session, isAdmin: false }));
+        const currentRevision = ++revision;
+        if (!session) {
+          callback({ session: null, isAdmin: false });
+          return;
+        }
+
+        globalThis.setTimeout(async () => {
+          try {
+            const isAdmin = await isAdministrator(session);
+            if (currentRevision === revision) callback({ session, isAdmin });
+          } catch (error) {
+            console.error("No se pudo verificar el permiso administrativo.", error);
+            if (currentRevision === revision) callback({ session, isAdmin: false, error });
+          }
+        }, 0);
       });
     },
   };

@@ -74,7 +74,11 @@
 
       <div class="sidebar-caption">ESPACIO MUSICAL</div>
       <nav class="primary-nav" aria-label="Secciones">
-        <a class="nav-link" href="#inicio" data-route="inicio" aria-current="page">
+        <a class="nav-link" href="#canciones" data-route="canciones" aria-current="page">
+          <svg class="icon" aria-hidden="true"><use href="#icon-music"></use></svg>
+          <span>Biblioteca</span>
+        </a>
+        <a class="nav-link" href="#inicio" data-route="inicio">
           <svg class="icon" aria-hidden="true"><use href="#icon-grid"></use></svg>
           <span>Inicio</span>
         </a>
@@ -82,13 +86,13 @@
           <svg class="icon" aria-hidden="true"><use href="#icon-music"></use></svg>
           <span>Repertorios</span>
         </a>
-        <a class="nav-link" href="#canciones" data-route="canciones">
-          <svg class="icon" aria-hidden="true"><use href="#icon-music"></use></svg>
-          <span>Canciones</span>
-        </a>
         <a class="nav-link" href="#agregar-cancion" data-route="agregar-cancion" data-admin-only hidden>
           <svg class="icon" aria-hidden="true"><use href="#icon-mic"></use></svg>
           <span>Agregar canción</span>
+        </a>
+        <a class="nav-link" href="#administracion" data-route="administracion" data-admin-only hidden>
+          <svg class="icon" aria-hidden="true"><use href="#icon-mic"></use></svg>
+          <span>Administración</span>
         </a>
         <a class="nav-link" href="#categorias" data-route="categorias">
           <svg class="icon" aria-hidden="true"><use href="#icon-layers"></use></svg>
@@ -162,6 +166,7 @@
             <button class="icon-button" type="button" data-admin-close aria-label="Cerrar">×</button>
           </div>
           <p class="admin-session-status">La sesión permanece activa al recargar.</p>
+          <button class="secondary-button" type="button" data-admin-dashboard>Abrir administración</button>
           <button class="primary-button" type="button" data-admin-new-song>Nueva canción</button>
           <button class="secondary-button" type="button" data-admin-logout>Cerrar sesión</button>
         </div>
@@ -307,14 +312,52 @@
         <section class="view" id="view-canciones" data-view="canciones" hidden>
           <div class="eyebrow"><span class="eyebrow-line"></span> BIBLIOTECA MUSICAL</div>
           <div class="page-heading">
-            <div><span class="section-kicker">LETRAS Y ACORDES</span><h1>Canciones</h1></div>
-            <p>Explorá el catálogo y abrí una ficha para tocar.</p>
+            <div><span class="section-kicker">LETRAS Y ACORDES</span><h1>Biblioteca</h1></div>
+            <p>Buscá una canción, elegí su tonalidad y consultá la letra mientras tocás.</p>
           </div>
           <div class="song-list-toolbar">
             <label class="sr-only" for="song-list-search">Buscar canciones</label>
             <input id="song-list-search" type="search" placeholder="Buscar por título o artista..." autocomplete="off">
+            <label>
+              <span class="sr-only">Filtrar por género</span>
+              <select id="song-list-genre" aria-label="Filtrar canciones por género">
+                <option value="">Todos los géneros</option>
+              </select>
+            </label>
+            <label>
+              <span class="sr-only">Filtrar por categoría</span>
+              <select id="song-list-category" aria-label="Filtrar canciones por categoría">
+                <option value="">Todas las categorías</option>
+              </select>
+            </label>
           </div>
           <div class="song-grid" data-song-list></div>
+        </section>
+
+        <section class="view" id="view-administracion" data-view="administracion" hidden>
+          <div class="eyebrow"><span class="eyebrow-line"></span> ESPACIO ADMINISTRATIVO</div>
+          <div class="page-heading">
+            <div><span class="section-kicker">GESTIÓN DEL CATÁLOGO</span><h1>Administración</h1></div>
+            <p>Gestioná canciones, borradores y publicaciones. Los cambios se protegen además con las políticas de Supabase.</p>
+          </div>
+          <div class="admin-library-toolbar">
+            <label>
+              <span class="sr-only">Buscar canciones administrativas</span>
+              <input type="search" data-admin-song-search placeholder="Buscar por título o artista..." autocomplete="off">
+            </label>
+            <label>
+              <span class="sr-only">Filtrar por estado</span>
+              <select data-admin-song-status aria-label="Filtrar canciones por estado">
+                <option value="">Todos los estados</option>
+                <option value="draft">Borradores</option>
+                <option value="published">Publicadas</option>
+                <option value="archived">Archivadas</option>
+              </select>
+            </label>
+            <button class="primary-button" type="button" data-admin-create-song>Nueva canción</button>
+          </div>
+          <div class="song-grid" data-admin-song-list></div>
+          <div class="editor-errors" data-admin-library-error role="alert" hidden></div>
         </section>
 
         <section class="view" id="view-agregar-cancion" data-view="agregar-cancion" hidden>
