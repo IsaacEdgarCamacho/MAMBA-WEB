@@ -6,6 +6,7 @@ import { renderCollection, renderSearchResults, renderSongCards } from "./ui.js"
 import { setupSongEditor } from "./song-editor/song-editor.js";
 import { createAuthRepository, isAdministrator } from "./auth/auth.repository.js";
 import { createSongRepository } from "./catalog/repository.factory.js";
+import { setupAppearanceSettings } from "./appearance-preferences.js";
 
 let catalog;
 let authRepository;
@@ -551,6 +552,7 @@ function setupAdminInterface() {
 async function init() {
   authRepository = createAuthRepository();
   songRepository = createSongRepository();
+  setupAppearanceSettings();
   setupAdminInterface();
   try {
     catalog = await getPublicCatalog();

@@ -163,13 +163,16 @@ export function generateChordPro(song) {
 
   const body = [];
   for (const section of song.sections) {
-    if (!Array.isArray(section.lines) || section.lines.length === 0) continue;
+    if (
+      !Array.isArray(section.lines)
+      || (section.lines.length === 0 && !section.preserveEmpty)
+    ) continue;
     const hasMeaningfulContent = section.lines.some((line) =>
       String(line.text ?? "").length > 0
       || (line.chords ?? []).length > 0
     );
     const preservedDirectives = section.preservedDirectives ?? [];
-    if (!hasMeaningfulContent && preservedDirectives.length === 0) continue;
+    if (!hasMeaningfulContent && preservedDirectives.length === 0 && !section.preserveEmpty) continue;
 
     const directives = sectionDirectives[section.type]
       ?? ["start_of_section", "end_of_section"];
@@ -187,11 +190,12 @@ export function generateChordPro(song) {
       : `{${directives[0]}}`;
     if (section.id) body.push(`{mamba_section_id: ${section.id}}`);
     body.push(startDirective);
-    for (let index = 0; index <= (section.lines ?? []).length; index += 1) {
+    const lines = section.lines;
+    for (let index = 0; index <= lines.length; index += 1) {
       for (const item of preservedDirectives.filter((directive) => directive.beforeLineIndex === index)) {
         body.push(item.original);
       }
-      const line = section.lines?.[index];
+      const line = lines[index];
       if (!line) continue;
       if (line.id) body.push(`{mamba_line_id: ${line.id}}`);
       body.push(lineWithChordPro(line));

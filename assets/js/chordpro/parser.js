@@ -77,6 +77,8 @@ export function parseChordPro(source) {
         sectionDirectives.push({
           kind: "start",
           sectionInstance: currentSectionInstance,
+          sectionId: currentSectionId,
+          lineIndex: sections.length,
           original: line,
         });
       }
@@ -86,6 +88,8 @@ export function parseChordPro(source) {
         sectionDirectives.push({
           kind: "start",
           sectionInstance: currentSectionInstance,
+          sectionId: currentSectionId,
+          lineIndex: sections.length,
           original: line,
         });
       }
@@ -94,6 +98,8 @@ export function parseChordPro(source) {
           sectionDirectives.push({
             kind: "end",
             sectionInstance: currentSectionInstance,
+            sectionId: currentSectionId,
+            lineIndex: sections.length,
             original: line,
           });
         }
@@ -107,6 +113,8 @@ export function parseChordPro(source) {
         sectionDirectives.push({
           kind: "start",
           sectionInstance: currentSectionInstance,
+          sectionId: currentSectionId,
+          lineIndex: sections.length,
           original: line,
         });
       }

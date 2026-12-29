@@ -88,8 +88,14 @@ export function renderSections(sections, offset = 0, preferFlats = false, option
     if (section.lineType === "instrumental" || section.type === "instrumental") {
       const chords = (section.chords ?? [])
         .map((item, index) => interactive
-          ? `<button class="preview-chord" type="button" data-preview-chord data-section-id="${escapeHTML(section.sectionId ?? "")}" data-line-id="${escapeHTML(section.lineId ?? "")}" data-chord-index="${index}" title="Seleccionar acorde ${escapeHTML(item.chord ?? item.name)}">${escapeHTML(transposeChord(item.chord ?? item.name, offset, preferFlats))}</button>`
-          : escapeHTML(transposeChord(item.chord ?? item.name, offset, preferFlats)));
+          ? renderPreviewChordButton(
+            section,
+            index,
+            item.chord ?? item.name,
+            transposeChord(item.chord ?? item.name, offset, preferFlats),
+            options,
+          )
+          : `<span class="song-chord">${escapeHTML(transposeChord(item.chord ?? item.name, offset, preferFlats))}</span>`);
       if (chords.length === 0) continue;
       output += `
         <div class="instrumental-song-line"${interactive ? previewLineAttributes(section) : ""} aria-label="Línea instrumental">
@@ -134,8 +140,15 @@ export function renderSections(sections, offset = 0, preferFlats = false, option
         chordLine += " ".repeat(item.position - lastPosition);
       }
       chordLine += interactive
-        ? `<button class="preview-chord" type="button" data-preview-chord data-section-id="${escapeHTML(section.sectionId ?? "")}" data-line-id="${escapeHTML(section.lineId ?? "")}" data-chord-index="${item.chordIndex}" title="Seleccionar acorde ${escapeHTML(item.originalChord)}">${escapeHTML(item.chord)}</button>`
-        : escapeHTML(item.chord);
+        ? renderPreviewChordButton(
+          section,
+          item.chordIndex,
+          item.originalChord,
+          item.chord,
+          options,
+          item.position,
+        )
+        : `<span class="song-chord">${escapeHTML(item.chord)}</span>`;
       lastPosition = item.position + item.chord.length;
     }
 
@@ -151,6 +164,25 @@ export function renderSections(sections, offset = 0, preferFlats = false, option
     return ` data-preview-line data-section-id="${escapeHTML(section.sectionId ?? "")}" data-line-id="${escapeHTML(section.lineId ?? "")}"${textTarget ? " data-preview-text" : ""}`;
   }
   return output;
+}
+
+function renderPreviewChordButton(
+  section,
+  chordIndex,
+  originalChord,
+  visibleChord,
+  options,
+  textOffset = null,
+) {
+  const selectedChord = options.selectedChord;
+  const selected = selectedChord?.sectionId === section.sectionId
+    && selectedChord?.lineId === section.lineId
+    && selectedChord?.chordIndex === chordIndex;
+  const selectedClass = selected ? " is-selected" : "";
+  const offsetAttribute = Number.isInteger(textOffset)
+    ? ` data-preview-offset="${textOffset}"`
+    : "";
+  return `<button class="preview-chord song-chord${selectedClass}" type="button" draggable="false" data-preview-chord${offsetAttribute} data-section-id="${escapeHTML(section.sectionId ?? "")}" data-line-id="${escapeHTML(section.lineId ?? "")}" data-chord-index="${chordIndex}" aria-pressed="${selected}" title="Seleccionar acorde ${escapeHTML(originalChord)}">${escapeHTML(visibleChord)}</button>`;
 }
 
 function renderDiagrams(sections, offset, preferFlats) {

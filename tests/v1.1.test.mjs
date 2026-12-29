@@ -13,9 +13,17 @@ import {
 import { parseChordPro } from "../assets/js/chordpro/parser.js";
 import { transposeChord } from "../assets/js/chordpro/transposition.js";
 import { renderSections, renderSongPreview } from "../assets/js/chordpro/song-view.js";
+import {
+  APPEARANCE_DEFAULTS,
+  APPEARANCE_STORAGE_KEY,
+  createAppearancePreferences,
+  isValidHexColor,
+  normalizeAppearancePreferences,
+} from "../assets/js/appearance-preferences.js";
 import { createEditorHistory, cloneEditorState, getEditorHistoryAction } from "../assets/js/song-editor/editor-history.js";
 import {
   createLinesFromText,
+  parsePlainTextImport,
   parseChordProImport,
   splitMarkedSections,
   splitPlainTextSections,
@@ -24,6 +32,9 @@ import {
   applySectionChordEdit,
   findSectionChordRange,
   formatSectionChordText,
+  moveChordToOffset,
+  moveInstrumentalChord,
+  moveInstrumentalChordToIndex,
   parseSectionChordText,
 } from "../assets/js/song-editor/section-editor.js";
 import {
@@ -45,6 +56,11 @@ import {
   validateExportMetadata,
   validateUniqueCatalogId,
 } from "../assets/js/catalog/local-export-repository.js";
+
+function testIdFactory() {
+  let id = 0;
+  return () => `plain-import-${++id}`;
+}
 
 test("editor export metadata matches the local catalog contract", () => {
   const metadata = createExportMetadata({
@@ -406,8 +422,8 @@ test("preview alignment covers beginning, middle of word, and multiple chords", 
   const parsed = parseChordPro(source);
   const html = renderSections(parsed.sections, 0, false);
 
-  assert.match(html, /<pre class="aligned-chords">C<\/pre>/);
-  assert.match(html, /<pre class="aligned-chords">    G     Am<\/pre>/);
+  assert.match(html, /<pre class="aligned-chords"><span class="song-chord">C<\/span><\/pre>/);
+  assert.match(html, /<pre class="aligned-chords">    <span class="song-chord">G<\/span>     <span class="song-chord">Am<\/span><\/pre>/);
   assert.match(html, /cora corazón/);
   assert.match(html, /song-spacer/);
   assert.match(html, /plain-song-line.*sin acordes/);
@@ -424,7 +440,33 @@ test("interactive preview exposes chord selection and clickable line targets", (
   const html = renderSections(parsed.sections, 0, false, { interactive: true });
 
   assert.match(html, /data-preview-chord[^>]+data-section-id="section-1"[^>]+data-line-id="line-1"/);
+  assert.match(html, /draggable="false"[^>]+data-preview-chord/);
   assert.match(html, /data-preview-line[^>]+data-section-id="section-1"[^>]+data-line-id="line-1"/);
+
+  const selectedHtml = renderSections(parsed.sections, 0, false, {
+    interactive: true,
+    selectedChord: { sectionId: "section-1", lineId: "line-1", chordIndex: 1 },
+  });
+  assert.match(selectedHtml, /class="preview-chord song-chord is-selected"[^>]+aria-pressed="true"/);
+  assert.equal((selectedHtml.match(/aria-pressed="true"/g) ?? []).length, 1);
+});
+
+test("interactive preview exposes exact UTF-16 chord offsets with tabs and Unicode", () => {
+  const parsed = parseChordPro([
+    "{start_of_verse}",
+    "Este\t  dolor [C]ñ 😀 y  café [G] fin",
+    "{end_of_verse}",
+  ].join("\n"));
+  const line = parsed.sections.find((section) => section.lineType === "lyric");
+  const html = renderSections(parsed.sections, 0, false, { interactive: true });
+  const offsets = [...html.matchAll(/data-preview-offset="(\d+)"/g)]
+    .map((match) => Number(match[1]));
+
+  assert.deepEqual(line.chords.map((chord) => chord.position), [
+    "Este\t  dolor ".length,
+    "Este\t  dolor ñ 😀 y  café ".length,
+  ]);
+  assert.deepEqual(offsets, line.chords.map((chord) => chord.position));
 });
 
 test("preview header and lyric share public representation", () => {
@@ -449,7 +491,7 @@ test("preview header and lyric share public representation", () => {
   assert.match(preview, /<h1>Mi canción<\/h1>/);
   assert.match(preview, /<p>Artista Ñ<\/p>/);
   assert.match(preview, /<h2 class="song-section">Outro<\/h2>/);
-  assert.match(preview, /<pre class="aligned-chords">Am<\/pre>/);
+  assert.match(preview, /<pre class="aligned-chords"><span class="song-chord">Am<\/span><\/pre>/);
   assert.doesNotMatch(preview, /\{(?:comment|start_of_|end_of_|title|artist)/);
 });
 
@@ -811,6 +853,245 @@ test("shared chord actions insert, replace and delete without losing section str
   );
   assert.equal(formatSectionChordText(removed.section), "[C]Hola mundo\n\n[E-]");
   assert.equal(removed.section.lines[0].chords[0].id, "chord-c");
+});
+
+test("moving a lyric chord changes only its offset and prevents a duplicate", () => {
+  const line = {
+    id: "line",
+    type: "lyric",
+    text: "Cantar sin parar",
+    chords: [
+      { id: "chord-a", name: "Am", offset: 0, needsReview: true },
+      { id: "chord-b", name: "G", offset: 9, needsReview: false },
+      { id: "chord-c", name: "Am", offset: 9, needsReview: false },
+    ],
+  };
+  const originalText = line.text;
+
+  assert.equal(moveChordToOffset(line, "chord-a", 5), true);
+  assert.equal(moveChordToOffset(line, "chord-a", 8), true);
+  assert.equal(line.text, originalText);
+  assert.deepEqual(line.chords.map(({ id, name, offset }) => ({ id, name, offset })), [
+    { id: "chord-a", name: "Am", offset: 8 },
+    { id: "chord-b", name: "G", offset: 9 },
+    { id: "chord-c", name: "Am", offset: 9 },
+  ]);
+  assert.equal(moveChordToOffset(line, "chord-a", 9), false);
+  assert.equal(line.chords.length, 3);
+});
+
+test("moving a lyric chord onto another chord position preserves text and round-trips both chords", () => {
+  const text = " Este dolor  me hace sufrir ";
+  const line = {
+    id: "line",
+    type: "lyric",
+    text,
+    chords: [
+      { id: "c", name: "C", offset: 0 },
+      { id: "g", name: "G", offset: 12 },
+      { id: "am", name: "Am", offset: text.length },
+    ],
+  };
+  assert.equal(moveChordToOffset(line, "g", text.length), true);
+
+  const source = lineWithChordPro(line);
+  const imported = parseChordProImport(
+    `{start_of_verse}\n${source}\n{end_of_verse}`,
+    () => "reimported-id",
+  );
+  assert.equal(line.text, text);
+  assert.equal(imported.sections[0].lines[0].text, text);
+  assert.deepEqual(
+    imported.sections[0].lines[0].chords.map(({ name, offset }) => ({ name, offset })),
+    [
+      { name: "C", offset: 0 },
+      { name: "G", offset: text.length },
+      { name: "Am", offset: text.length },
+    ],
+  );
+});
+
+test("lyric chord moves keep exact offsets for whitespace, tabs and UTF-16 text", () => {
+  const cases = [
+    { text: "Este dolor me hace sufrir,", middle: "Este dolor me hace sufrir,".indexOf("me") },
+    { text: "Este   dolor  me   hace sufrir,", middle: "Este   dolor  me   hace sufrir,".indexOf("me") },
+    { text: "Este\tdolor\tme hace sufrir,", middle: "Este\tdolor\tme hace sufrir,".indexOf("me") },
+    {
+      text: "Corazón\t  café ñ 😀 y  más",
+      middle: "Corazón\t  café ñ 😀 y  más".indexOf("😀") + "😀".length,
+    },
+  ];
+
+  for (const [index, item] of cases.entries()) {
+    const line = {
+      id: `line-${index}`,
+      type: "lyric",
+      text: item.text,
+      chords: [
+        { id: `anchor-${index}`, name: "C", offset: 0 },
+        { id: `drag-${index}`, name: "Am", offset: item.text.length },
+      ],
+    };
+
+    for (const offset of [0, item.middle, item.text.length]) {
+      assert.equal(moveChordToOffset(line, `drag-${index}`, offset), true);
+      assert.equal(
+        line.chords.find((chord) => chord.id === `drag-${index}`).offset,
+        offset,
+      );
+    }
+
+    const source = lineWithChordPro(line);
+    const imported = parseChordProImport(
+      `{start_of_verse}\n${source}\n{end_of_verse}`,
+      () => `imported-${index}`,
+    );
+    assert.ok(source.includes("\t") === item.text.includes("\t"));
+    assert.equal(imported.sections[0].lines[0].text, item.text);
+    assert.deepEqual(
+      imported.sections[0].lines[0].chords.map(({ name, offset }) => ({ name, offset })),
+      line.chords.map(({ name, offset }) => ({ name, offset })),
+    );
+  }
+});
+
+test("chord moves are one-step undoable and redoable in editor history", () => {
+  const draft = {
+    sections: [{
+      id: "section",
+      lines: [{
+        id: "line",
+        type: "lyric",
+        text: "A frase musical",
+        chords: [{ id: "chord", name: "C", offset: 0, needsReview: false }],
+      }],
+    }],
+  };
+  const history = createEditorHistory(draft);
+  const line = draft.sections[0].lines[0];
+
+  assert.equal(moveChordToOffset(line, "chord", 3), true);
+  assert.equal(history.push(draft), true);
+  assert.equal(moveChordToOffset(line, "chord", 7), true);
+  assert.equal(history.push(draft), true);
+  assert.equal(history.undo(draft).draft.sections[0].lines[0].chords[0].offset, 3);
+  assert.equal(history.redo(draft).draft.sections[0].lines[0].chords[0].offset, 7);
+});
+
+test("undo and redo restore an exact moved UTF-16 offset in tabbed text", () => {
+  const text = "Corazón\t  café ñ 😀 y  más";
+  const targetOffset = text.indexOf("😀") + "😀".length;
+  const draft = {
+    sections: [{
+      id: "section",
+      lines: [{
+        id: "line",
+        type: "lyric",
+        text,
+        chords: [{ id: "chord", name: "C", offset: 0, needsReview: false }],
+      }],
+    }],
+  };
+  const history = createEditorHistory(draft);
+  const line = draft.sections[0].lines[0];
+
+  assert.equal(moveChordToOffset(line, "chord", targetOffset), true);
+  assert.equal(history.push(draft), true);
+  assert.equal(history.undo(draft).draft.sections[0].lines[0].chords[0].offset, 0);
+  assert.equal(history.redo(draft).draft.sections[0].lines[0].chords[0].offset, targetOffset);
+  assert.equal(line.text, text);
+});
+
+test("instrumental chord movement alternative changes order without losing chords", () => {
+  const line = {
+    type: "instrumental",
+    text: "",
+    chords: [
+      { id: "c", name: "C", offset: 0 },
+      { id: "g", name: "G", offset: 2 },
+      { id: "am", name: "Am", offset: 4 },
+    ],
+  };
+
+  assert.equal(moveInstrumentalChord(line, "am", "left"), true);
+  assert.deepEqual(line.chords.map((chord) => chord.name), ["C", "Am", "G"]);
+  assert.equal(line.chords.length, 3);
+});
+
+test("instrumental chord drag reorders to the released slot while preserving identities and spacing", () => {
+  const line = {
+    type: "instrumental",
+    text: "",
+    chords: [
+      { id: "c", name: "C", offset: 0 },
+      { id: "g", name: "G", offset: 3 },
+      { id: "am", name: "Am", offset: 6 },
+    ],
+  };
+
+  assert.equal(moveInstrumentalChordToIndex(line, "g", 2), true);
+  assert.deepEqual(
+    line.chords.map(({ id, name, offset }) => ({ id, name, offset })),
+    [
+      { id: "c", name: "C", offset: 0 },
+      { id: "am", name: "Am", offset: 3 },
+      { id: "g", name: "G", offset: 6 },
+    ],
+  );
+  assert.equal(lineWithChordPro(line), "[C]   [Am]   [G]");
+  assert.equal(moveInstrumentalChordToIndex(line, "g", 2), false);
+});
+
+test("appearance colors validate hex values and persist locally across reloads", () => {
+  assert.equal(isValidHexColor("#a1B2c3"), true);
+  assert.equal(isValidHexColor("#abc"), false);
+  assert.throws(
+    () => normalizeAppearancePreferences({ lyrics: "red" }),
+    /formato hexadecimal/,
+  );
+
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  };
+  const cssValues = new Map();
+  const rootElement = { style: { setProperty: (key, value) => cssValues.set(key, value) } };
+  const preferences = createAppearancePreferences({ storage, rootElement });
+  assert.deepEqual(preferences.load(), APPEARANCE_DEFAULTS);
+
+  const changed = { ...APPEARANCE_DEFAULTS, lyrics: "#123abc", background: "#010203" };
+  preferences.save(changed);
+  assert.equal(values.has(APPEARANCE_STORAGE_KEY), true);
+  assert.equal(cssValues.get("--song-lyrics-color"), "#123abc");
+  assert.equal(cssValues.get("--song-background-color"), "#010203");
+
+  const afterReload = createAppearancePreferences({ storage, rootElement }).load();
+  assert.deepEqual(afterReload, changed);
+  assert.deepEqual(
+    createAppearancePreferences({ storage, rootElement }).save(APPEARANCE_DEFAULTS),
+    APPEARANCE_DEFAULTS,
+  );
+});
+
+test("appearance preferences do not mutate music data or ChordPro output", () => {
+  const song = {
+    title: "Canción de prueba",
+    sections: [{
+      section: "Verso",
+      lines: [{ text: "Cantar", chords: [{ name: "Am", offset: 0 }] }],
+    }],
+  };
+  const before = JSON.stringify(song);
+  const cssValues = new Map();
+  createAppearancePreferences({
+    storage: { getItem: () => null, setItem: () => {} },
+    rootElement: { style: { setProperty: (key, value) => cssValues.set(key, value) } },
+  }).apply({ ...APPEARANCE_DEFAULTS, chords: "#123456" });
+
+  assert.equal(JSON.stringify(song), before);
+  assert.equal(generateChordPro(song), generateChordPro(JSON.parse(before)));
+  assert.equal(cssValues.get("--song-chords-color"), "#123456");
 });
 
 test("editing inline chord notation keeps line and chord identities", () => {
@@ -1644,6 +1925,247 @@ test("tuning and capo survive editor recovery and ChordPro regeneration", () => 
   assert.match(generateChordPro(recovered), /\{capo: 0\}/);
 });
 
+test("plain-text import normalizes legacy minor chords without changing canonical minors", () => {
+  const imported = parsePlainTextImport("E- B- A- D- C- Em Am", testIdFactory());
+  const chords = imported.sections[0].lines[0].chords.map((chord) => chord.name);
+
+  assert.deepEqual(chords, ["Em", "Bm", "Am", "Dm", "Cm", "Em", "Am"]);
+});
+
+test("plain-text import recognizes controlled instrumental section headings", () => {
+  const imported = parsePlainTextImport(
+    "TECLADO\nE- B- C D G\nSOLO GUITARRA\nEm Am\nFUGA FINAL\nD",
+    testIdFactory(),
+  );
+
+  assert.deepEqual(imported.sections.map((section) => [section.type, section.label]), [
+    ["custom", "TECLADO"],
+    ["guitar_solo", "SOLO GUITARRA"],
+    ["final_fuga", "FUGA FINAL"],
+  ]);
+  assert.deepEqual(imported.sections[0].lines[0].chords.map((chord) => chord.name), [
+    "Em", "Bm", "C", "D", "G",
+  ]);
+  assert.equal(imported.sections[0].lines[0].type, "instrumental");
+});
+
+test("plain-text import recognizes an initial artist-title header as metadata", () => {
+  const imported = parsePlainTextImport(
+    "\nARTISTA DE PRUEBA - TÍTULO DE PRUEBA\n\nTexto del cuerpo",
+    testIdFactory(),
+  );
+
+  assert.equal(imported.metadata.artist, "ARTISTA DE PRUEBA");
+  assert.equal(imported.metadata.title, "TÍTULO DE PRUEBA");
+  assert.ok(imported.sections.flatMap((section) => section.lines)
+    .some((line) => line.text === "Texto del cuerpo"));
+  assert.ok(!imported.sections.flatMap((section) => section.lines)
+    .some((line) => line.text.includes("ARTISTA DE PRUEBA")));
+});
+
+test("plain-text import does not consume a mixed-case line containing a dash", () => {
+  const imported = parsePlainTextImport("Una frase - continúa aquí", testIdFactory());
+
+  assert.equal(imported.metadata.title, "");
+  assert.equal(imported.metadata.artist, "");
+  assert.equal(imported.sections[0].lines[0].text, "Una frase - continúa aquí");
+});
+
+test("chord rows after an instrumental section attach to the following lyric line", () => {
+  const imported = parsePlainTextImport(
+    "TECLADO\nE- B- C D G\n\nE-                    B-\ntexto de prueba con longitud suficiente",
+    testIdFactory(),
+  );
+  const [instrumentalSection, lyricSection] = imported.sections;
+  const lyric = lyricSection.lines.find((line) => line.text.length > 0);
+
+  assert.equal(instrumentalSection.label, "TECLADO");
+  assert.equal(instrumentalSection.lines[0].type, "instrumental");
+  assert.equal(lyric.text, "texto de prueba con longitud suficiente");
+  assert.deepEqual(
+    lyric.chords.map(({ name, offset }) => [name, offset]),
+    [["Em", 0], ["Bm", 22]],
+  );
+});
+
+test("plain-text import recognizes every supported section heading", () => {
+  const headings = [
+    "TECLADO",
+    "INTRODUCCIÓN",
+    "INTRO",
+    "PIQUE",
+    "SOLO GUITARRA",
+    "SOLO",
+    "FUGA",
+    "FUGA FINAL",
+  ];
+  const imported = parsePlainTextImport(
+    headings.map((heading) => `${heading}\nC`).join("\n"),
+    testIdFactory(),
+  );
+
+  assert.deepEqual(imported.sections.map((section) => section.label), headings);
+});
+
+test("plain-text import maps spaced and tabbed chord columns onto the following lyric", () => {
+  const spaced = parsePlainTextImport("C       G\none two three", testIdFactory());
+  const tabbed = parsePlainTextImport("C\tG\nabcdefghijk", testIdFactory());
+
+  assert.deepEqual(
+    spaced.sections[0].lines[0].chords.map(({ name, offset, needsReview }) => ({ name, offset, needsReview })),
+    [
+      { name: "C", offset: 0, needsReview: false },
+      { name: "G", offset: 8, needsReview: false },
+    ],
+  );
+  assert.deepEqual(
+    tabbed.sections[0].lines[0].chords.map(({ name, offset }) => ({ name, offset })),
+    [{ name: "C", offset: 0 }, { name: "G", offset: 8 }],
+  );
+});
+
+test("plain-text import marks chord positions for review when source rows are ambiguous", () => {
+  const imported = parsePlainTextImport("C\nG\nabcdef", testIdFactory());
+  const chords = imported.sections[0].lines[0].chords;
+
+  assert.deepEqual(chords.map(({ name }) => name), ["C", "G"]);
+  assert.ok(chords.every((chord) => chord.needsReview));
+  assert.ok(chords[1].offset > chords[0].offset);
+});
+
+test("plain-text import detects inline chords but leaves ordinary prose alone", () => {
+  const imported = parsePlainTextImport(
+    "C  Esta frase tiene acorde\nA veces vuelvo a casa",
+    testIdFactory(),
+  );
+  const [chordLine, proseLine] = imported.sections[0].lines;
+
+  assert.equal(chordLine.text, "  Esta frase tiene acorde");
+  assert.deepEqual(chordLine.chords.map((chord) => chord.name), ["C"]);
+  assert.equal(chordLine.chords[0].needsReview, true);
+  assert.equal(proseLine.text, "A veces vuelvo a casa");
+  assert.deepEqual(proseLine.chords, []);
+});
+
+test("plain-text import preserves blank lines, BIS, comments and source order", () => {
+  const imported = parsePlainTextImport(
+    "Verso\nC\nprimera línea\n\nBIS\nG\nsegunda línea",
+    testIdFactory(),
+  );
+  const lines = imported.sections[0].lines;
+
+  assert.deepEqual(lines.map((line) => line.text), [
+    "Verso", "primera línea", "", "BIS", "segunda línea",
+  ]);
+  assert.deepEqual(lines[1].chords.map((chord) => chord.name), ["C"]);
+  assert.deepEqual(lines[4].chords.map((chord) => chord.name), ["G"]);
+});
+
+test("plain-text import does not treat arbitrary uppercase text as a section", () => {
+  const imported = parsePlainTextImport("VERSO\nBIS\nNO PUEDO MAS", testIdFactory());
+
+  assert.equal(imported.sections.length, 1);
+  assert.deepEqual(imported.sections[0].lines.map((line) => line.text), [
+    "VERSO", "BIS", "NO PUEDO MAS",
+  ]);
+});
+
+test("the original NO PUEDO MAS source retains its instrumental sections and musical text", async () => {
+  const source = await readFile(
+    new URL("../docs/auditoria/_insumos_locales/Contenido_Original_MAMBA_por_bloque.jsonl", import.meta.url),
+    "utf8",
+  );
+  const record = source
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .find((item) =>
+      item.source_file === "TANDA 1.html"
+      && item.block_position === 4
+      && item.heading_candidate === "MIGUEL ORIAS - NO PUEDO MAS"
+    );
+  assert.ok(record, "the local original source block should exist");
+
+  const imported = parsePlainTextImport(record.full_original_text, testIdFactory());
+  const labels = imported.sections.map((section) => section.label);
+
+  assert.ok(labels.includes("TECLADO"));
+  assert.ok(labels.includes("SOLO GUITARRA"));
+  assert.equal(imported.sections.at(-1).type, "guitar_solo");
+  assert.ok(imported.sections.flatMap((section) => section.lines).some((line) => line.text === "BIS"));
+  assert.ok(imported.sections.flatMap((section) => section.lines).some((line) =>
+    line.text.startsWith("https://www.youtube.com/")
+  ));
+  assert.ok(imported.sections.flatMap((section) => section.lines)
+    .flatMap((line) => line.chords)
+    .some((chord) => chord.name === "Em"));
+
+  const exported = generateChordPro({
+    ...imported.metadata,
+    title: "NO PUEDO MAS",
+    artist: "MIGUEL ORIAS",
+    sections: imported.sections,
+  });
+  const recovered = parseChordProImport(exported, testIdFactory());
+  const signature = (sections) => sections.map((section) => ({
+    type: section.type,
+    label: section.label,
+    lines: section.lines.map((line) => ({
+      type: line.type,
+      text: line.text,
+      chords: line.chords.map((chord) => ({ name: chord.name, offset: chord.offset })),
+    })),
+  }));
+  assert.deepEqual(signature(recovered.sections), signature(imported.sections));
+});
+
+test("plain-text import exports and reimports section order, blank lines and chords", () => {
+  const imported = parsePlainTextImport(
+    "TECLADO\nE- B- C\n\nINTRO\n[C]Letra con [G]acordes\nSOLO",
+    testIdFactory(),
+  );
+  const song = {
+    ...imported.metadata,
+    title: "Prueba de importación",
+    artist: "Artista",
+    sections: imported.sections,
+  };
+  const exported = generateChordPro(song);
+  const recovered = parseChordProImport(exported, testIdFactory());
+
+  assert.deepEqual(
+    recovered.sections.map((section) => [section.type, section.label]),
+    song.sections.map((section) => [section.type, section.label]),
+  );
+  assert.deepEqual(
+    recovered.sections.slice(0, 2).flatMap((section) =>
+      section.lines.map((line) => ({ text: line.text, chords: line.chords.map((chord) => chord.name) }))
+    ),
+    song.sections.slice(0, 2).flatMap((section) =>
+      section.lines.map((line) => ({ text: line.text, chords: line.chords.map((chord) => chord.name) }))
+    ),
+  );
+});
+
+test("empty recognized sections keep their order through ChordPro", () => {
+  const imported = parsePlainTextImport(
+    "TECLADO\nINTRO\n[C]Línea\nSOLO",
+    testIdFactory(),
+  );
+  const exported = generateChordPro({
+    ...imported.metadata,
+    title: "Prueba",
+    artist: "Artista",
+    sections: imported.sections,
+  });
+  const recovered = parseChordProImport(exported, testIdFactory());
+
+  assert.deepEqual(
+    recovered.sections.map(({ type, label, lines }) => [type, label, lines.length]),
+    imported.sections.map(({ type, label, lines }) => [type, label, lines.length]),
+  );
+});
+
 test("existing-song editor update uses UUID and not creation", async () => {
   const editor = await readFile(new URL("../assets/js/song-editor/song-editor.js", import.meta.url), "utf8");
   const repository = await readFile(new URL("../assets/js/catalog/supabase-song.repository.js", import.meta.url), "utf8");
@@ -1673,6 +2195,19 @@ test("public interface exposes an accessible sidebar administration entry", asyn
   assert.match(html, /name="password"/);
   assert.match(html, /data-session-status/);
   assert.match(html, /Consulta pública/);
+});
+
+test("editor exposes named color controls and stores appearance preferences locally", async () => {
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const editor = await readFile(new URL("../assets/js/song-editor/song-editor.js", import.meta.url), "utf8");
+  const preferences = await readFile(new URL("../assets/js/appearance-preferences.js", import.meta.url), "utf8");
+  assert.match(editor, /data-appearance-open>Personalizar colores<\/button>/);
+  assert.match(html, /id="appearance-title">Personalizar colores<\/h2>/);
+  assert.match(html, /Color de la letra/);
+  assert.match(html, /Color de los acordes/);
+  assert.match(html, /Fondo de la vista previa/);
+  assert.match(preferences, /localStorage/);
+  assert.match(html, /solo en este navegador/);
 });
 
 test("administrative UI initializes from auth repository and checks is_admin", async () => {

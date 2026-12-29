@@ -9,11 +9,14 @@ import {
 } from "../chordpro/chord-generator.js";
 import { createSongRepository } from "../catalog/repository.factory.js";
 import { cloneEditorState, createEditorHistory, getEditorHistoryAction } from "./editor-history.js";
-import { parseChordProImport } from "./bulk-import.js";
+import { parseChordProImport, parsePlainTextImport } from "./bulk-import.js";
 import {
   applySectionChordEdit,
   findSectionChordRange,
   formatSectionChordText,
+  moveChordToOffset,
+  moveInstrumentalChord,
+  moveInstrumentalChordToIndex,
   parseSectionChordText,
 } from "./section-editor.js";
 
@@ -243,10 +246,18 @@ export function setupSongEditor(container, options = {}) {
   let textHistorySession = false;
   let textHistoryTimer = null;
   let activeSectionDrag = null;
+  let plainTextDraft = null;
+  let plainHistory = null;
+  let plainPositionReviewCount = 0;
+  let plainPositionConfirmed = false;
 
   container.innerHTML = `
     <div class="song-editor-layout">
       <form class="song-editor-form" novalidate>
+        <div class="editor-appearance-entry">
+          <button class="secondary-button" type="button" data-appearance-open>Personalizar colores</button>
+          <small>Preferencia local de este navegador</small>
+        </div>
         <div class="editor-grid">
           ${renderField("title", "Título", "text", draft.title, true)}
           ${renderField("artist", "Artista", "text", draft.artist, true)}
@@ -297,6 +308,59 @@ export function setupSongEditor(container, options = {}) {
           </div>
           <div class="editor-errors" data-bulk-errors role="alert" hidden></div>
         </details>
+        <details class="bulk-import-panel plain-text-import-panel">
+          <summary class="bulk-import-heading">
+            <div>
+              <span class="section-kicker">BORRADOR LOCAL</span>
+              <h2>Importar desde texto plano</h2>
+            </div>
+            <span>Desplegar</span>
+          </summary>
+          <p class="plain-import-help">Pegá letra, acordes y encabezados instrumentales. La conversión se revisa antes de incorporarla y no guarda en Supabase.</p>
+          <textarea
+            class="bulk-import-text"
+            rows="9"
+            data-plain-source
+            placeholder="Pegá aquí el contenido original..."
+          ></textarea>
+          <div class="bulk-import-actions">
+            <button class="secondary-button" type="button" data-plain-analyze>Analizar texto</button>
+          </div>
+          <div class="editor-errors" data-plain-errors role="alert" hidden></div>
+          <section class="plain-import-review" data-plain-review hidden aria-live="polite">
+            <h3>Revisá la conversión</h3>
+            <div class="editor-grid plain-import-metadata">
+              <label class="editor-field">
+                <span>Título</span>
+                <input type="text" data-plain-title autocomplete="off">
+              </label>
+              <label class="editor-field">
+                <span>Artista</span>
+                <input type="text" data-plain-artist autocomplete="off">
+              </label>
+            </div>
+            <p class="plain-import-warning" data-plain-warning role="status" hidden></p>
+            <div class="plain-import-sections" data-plain-sections></div>
+            <div class="plain-import-preview">
+              <h4>Vista previa interactiva</h4>
+              <p>Arrastrá un acorde para corregir su posición; los cambios se reflejan en la notación y en ChordPro.</p>
+              <div class="bulk-import-actions">
+                <button class="text-button" type="button" data-plain-undo disabled>Deshacer</button>
+                <button class="text-button" type="button" data-plain-redo disabled>Rehacer</button>
+              </div>
+              <div data-plain-preview></div>
+            </div>
+            <label class="plain-import-confirm" data-plain-confirm-wrap hidden>
+              <input type="checkbox" data-plain-confirm>
+              <span>Confirmo que revisé las posiciones de acordes señaladas.</span>
+            </label>
+            <p class="plain-import-status" data-plain-status role="status"></p>
+            <div class="bulk-import-actions">
+              <button class="primary-button" type="button" data-plain-accept disabled>Incorporar al editor</button>
+              <button class="text-button" type="button" data-plain-cancel>Cancelar revisión</button>
+            </div>
+          </section>
+        </details>
         <div class="editor-sections-header">
           <div>
             <span class="section-kicker">LETRA Y ACORDES</span>
@@ -322,6 +386,8 @@ export function setupSongEditor(container, options = {}) {
             <input type="text" data-editor-chord-custom placeholder="Ej.: E-, C/E" autocomplete="off">
           </label>
           <button class="secondary-button" type="button" data-editor-chord-apply>Insertar acorde</button>
+          <button class="text-button" type="button" data-editor-chord-left aria-label="Mover acorde a la izquierda" title="Mover acorde a la izquierda" hidden>←</button>
+          <button class="text-button" type="button" data-editor-chord-right aria-label="Mover acorde a la derecha" title="Mover acorde a la derecha" hidden>→</button>
           <button class="text-button" type="button" data-editor-chord-remove hidden>Eliminar acorde</button>
         </div>
         <div class="editor-section-list" data-editor-sections></div>
@@ -338,6 +404,10 @@ export function setupSongEditor(container, options = {}) {
     </div>
   `;
 
+  const editorPreview = container.querySelector("[data-editor-preview]");
+  container.querySelector(".song-editor-layout").prepend(
+    editorPreview.closest(".song-editor-preview"),
+  );
   const form = container.querySelector(".song-editor-form");
   bindMetadata(form, draft, container, history, recordTextMutation);
   renderSectionsEditor(container, draft);
@@ -346,40 +416,45 @@ export function setupSongEditor(container, options = {}) {
   updateHistoryButtons();
   if (container.editorPreviewClickHandler) {
     container.removeEventListener("click", container.editorPreviewClickHandler);
+    editorPreview.removeEventListener("click", container.editorPreviewClickHandler);
   }
+
+  function selectPreviewChord(chordButton) {
+    const section = findSection(draft, chordButton.dataset.sectionId);
+    const line = section?.lines.find((item) => item.id === chordButton.dataset.lineId);
+    if (!section || !line) return false;
+    const chordIndex = Number(chordButton.dataset.chordIndex);
+    const lineIndex = section.lines.indexOf(line);
+    const lineStart = section.lines.slice(0, lineIndex).reduce(
+      (offset, item) => offset + lineWithChordPro(item).length + 1,
+      0,
+    );
+    const chordMatch = [...lineWithChordPro(line).matchAll(/\[([^\]]+)\]/g)][chordIndex];
+    const chord = [...line.chords].sort((a, b) => a.offset - b.offset)[chordIndex];
+    if (!chordMatch || !chord) return false;
+    selectedEditor = {
+      sectionId: section.id,
+      lineId: line.id,
+      chordId: chord.id,
+      offset: lineStart + chordMatch.index,
+    };
+    editorPreview.querySelectorAll("[data-preview-chord]").forEach((button) => {
+      const selected = button.dataset.sectionId === section.id
+        && button.dataset.lineId === line.id
+        && Number(button.dataset.chordIndex) === chordIndex;
+      button.classList.toggle("is-selected", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
+    updateChordTools(container, draft);
+    return true;
+  }
+
   container.editorPreviewClickHandler = (event) => {
     const chordButton = event.target.closest("[data-preview-chord]");
     if (chordButton) {
-      const section = findSection(draft, chordButton.dataset.sectionId);
-      const line = section?.lines.find((item) => item.id === chordButton.dataset.lineId);
-      const textarea = container.querySelector(
-        `[data-section-text][data-section-id="${CSS.escape(chordButton.dataset.sectionId)}"]`,
-      );
-      if (!section || !line || !textarea) return;
-      const lineIndex = section.lines.indexOf(line);
-      const lineStart = section.lines.slice(0, lineIndex).reduce(
-        (offset, item) => offset + lineWithChordPro(item).length + 1,
-        0,
-      );
-      const chordMatch = [...lineWithChordPro(line).matchAll(/\[([^\]]+)\]/g)][
-        Number(chordButton.dataset.chordIndex)
-      ];
-      const chord = [...line.chords].sort((a, b) => a.offset - b.offset)[
-        Number(chordButton.dataset.chordIndex)
-      ];
-      if (!chordMatch || !chord) return;
-      textarea.focus();
-      textarea.setSelectionRange(
-        lineStart + chordMatch.index,
-        lineStart + chordMatch.index + chordMatch[0].length,
-      );
-      selectedEditor = {
-        sectionId: section.id,
-        lineId: line.id,
-        chordId: chord.id,
-        offset: lineStart + chordMatch.index,
-      };
-      updateChordTools(container, draft);
+      event.preventDefault();
+      event.stopPropagation();
+      selectPreviewChord(chordButton);
       return;
     }
 
@@ -412,12 +487,61 @@ export function setupSongEditor(container, options = {}) {
     };
     updateChordTools(container, draft);
   };
-  container.addEventListener("click", container.editorPreviewClickHandler);
+  editorPreview.addEventListener("click", container.editorPreviewClickHandler);
+
+  const commitChordDrop = (drag) => {
+    const section = findSection(draft, drag.sectionId);
+    const line = section?.lines.find((item) => item.id === drag.lineId);
+    const chord = line?.chords.find((item) => item.id === drag.chordId);
+    if (!section || !line || !chord || drag.targetOffset === null) return false;
+    const moved = line.type === "instrumental"
+      ? moveInstrumentalChordToIndex(line, chord.id, drag.targetOffset)
+      : moveChordToOffset(line, chord.id, drag.targetOffset);
+    if (!moved) return false;
+    selectedEditor = {
+      sectionId: section.id,
+      lineId: line.id,
+      chordId: chord.id,
+      offset: findSectionChordRange(section, chord.id)?.start ?? 0,
+    };
+    const textarea = container.querySelector(
+      `[data-section-text][data-section-id="${CSS.escape(section.id)}"]`,
+    );
+    if (textarea) textarea.value = formatSectionChordText(section);
+    history.push(draft, selectedEditor);
+    saveDraft(draft);
+    updatePreview(container, draft);
+    updateChordTools(container, draft);
+    updateHistoryButtons();
+    return true;
+  };
+
+  if (container.editorChordPointerController) {
+    container.editorChordPointerController.destroy();
+  }
+  container.editorChordPointerController = createChordPreviewDragController(
+    editorPreview,
+    (button) => {
+      const section = findSection(draft, button.dataset.sectionId);
+      const line = section?.lines.find((item) => item.id === button.dataset.lineId);
+      const chord = [...(line?.chords ?? [])].sort((a, b) => a.offset - b.offset)[
+        Number(button.dataset.chordIndex)
+      ];
+      return section && line && chord
+        ? { sectionId: section.id, lineId: line.id, chordId: chord.id, section, line, chord }
+        : null;
+    },
+    commitChordDrop,
+    selectPreviewChord,
+  );
+  container.editorChordPointerController.bind();
 
   const chordSelect = container.querySelector("[data-editor-chord-select]");
   const chordInput = container.querySelector("[data-editor-chord-custom]");
   const applyChordButton = container.querySelector("[data-editor-chord-apply]");
   const removeChordButton = container.querySelector("[data-editor-chord-remove]");
+  const moveChordLeftButton = container.querySelector("[data-editor-chord-left]");
+  const moveChordRightButton = container.querySelector("[data-editor-chord-right]");
 
   chordSelect.addEventListener("change", () => {
     if (chordSelect.value) applyChordAction(chordSelect.value);
@@ -431,6 +555,8 @@ export function setupSongEditor(container, options = {}) {
     applyChordAction(chordInput.value.trim() || chordSelect.value);
   });
   removeChordButton.addEventListener("click", () => applyChordAction(null));
+  moveChordLeftButton.addEventListener("click", () => moveSelectedChord("left"));
+  moveChordRightButton.addEventListener("click", () => moveSelectedChord("right"));
 
   function applyChordAction(name) {
     if (name !== null && !validateChord(name.trim())) {
@@ -472,6 +598,27 @@ export function setupSongEditor(container, options = {}) {
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
     textarea.focus();
     hideEditorError(container);
+  }
+
+  function moveSelectedChord(direction) {
+    const section = selectedEditor && findSection(draft, selectedEditor.sectionId);
+    const line = section?.lines.find((item) => item.id === selectedEditor.lineId);
+    const chord = line?.chords.find((item) => item.id === selectedEditor.chordId);
+    if (!section || !line || !chord) return;
+    const moved = line.type === "instrumental"
+      ? moveInstrumentalChord(line, chord.id, direction)
+      : moveChordToOffset(line, chord.id, chord.offset + (direction === "left" ? -1 : 1));
+    if (!moved) return;
+    selectedEditor.offset = findSectionChordRange(section, chord.id)?.start ?? 0;
+    const textarea = container.querySelector(
+      `[data-section-text][data-section-id="${CSS.escape(section.id)}"]`,
+    );
+    if (textarea) textarea.value = formatSectionChordText(section);
+    history.push(draft, selectedEditor);
+    saveDraft(draft);
+    updatePreview(container, draft);
+    updateChordTools(container, draft);
+    updateHistoryButtons();
   }
 
   function updateHistoryButtons() {
@@ -567,6 +714,313 @@ export function setupSongEditor(container, options = {}) {
     }
   });
 
+  const plainSource = container.querySelector("[data-plain-source]");
+  const plainAnalyzeButton = container.querySelector("[data-plain-analyze]");
+  const plainErrors = container.querySelector("[data-plain-errors]");
+  const plainReview = container.querySelector("[data-plain-review]");
+  const plainTitle = container.querySelector("[data-plain-title]");
+  const plainArtist = container.querySelector("[data-plain-artist]");
+  const plainSections = container.querySelector("[data-plain-sections]");
+  const plainPreview = container.querySelector("[data-plain-preview]");
+  const plainWarning = container.querySelector("[data-plain-warning]");
+  const plainConfirmWrap = container.querySelector("[data-plain-confirm-wrap]");
+  const plainConfirm = container.querySelector("[data-plain-confirm]");
+  const plainStatus = container.querySelector("[data-plain-status]");
+  const plainAcceptButton = container.querySelector("[data-plain-accept]");
+  const plainUndoButton = container.querySelector("[data-plain-undo]");
+  const plainRedoButton = container.querySelector("[data-plain-redo]");
+
+  plainAnalyzeButton.addEventListener("click", () => {
+    try {
+      const imported = parsePlainTextImport(plainSource.value, cryptoId);
+      plainTextDraft = {
+        ...cloneEditorState(draft),
+        title: imported.metadata.title || draft.title,
+        artist: imported.metadata.artist || draft.artist,
+        sections: imported.sections,
+      };
+      plainHistory = createEditorHistory(plainTextDraft);
+      plainPositionReviewCount = imported.sections
+        .flatMap((section) => section.lines)
+        .flatMap((line) => line.chords)
+        .filter((chord) => chord.needsReview).length;
+      plainPositionConfirmed = false;
+      plainTitle.value = plainTextDraft.title ?? "";
+      plainArtist.value = plainTextDraft.artist ?? "";
+      plainConfirm.checked = false;
+      plainConfirmWrap.hidden = plainPositionReviewCount === 0;
+      plainWarning.hidden = plainPositionReviewCount === 0;
+      plainWarning.textContent = plainPositionReviewCount > 0
+        ? `${plainPositionReviewCount} posiciones se estimaron a partir del espaciado. Revisalas en la vista previa y en la notación editable.`
+        : "";
+      plainErrors.hidden = true;
+      plainReview.hidden = false;
+      renderPlainTextSections();
+      renderPlainTextPreview();
+      updatePlainHistoryButtons();
+      updatePlainImportStatus();
+    } catch (error) {
+      plainTextDraft = null;
+      plainHistory = null;
+      plainReview.hidden = true;
+      plainErrors.hidden = false;
+      plainErrors.innerHTML = `<strong>No se pudo analizar.</strong><p>${escapeHTML(error.message)}</p>`;
+      plainSource.focus();
+    }
+  });
+
+  function renderPlainTextSections() {
+    if (!plainTextDraft) return;
+    plainSections.innerHTML = plainTextDraft.sections.map((section, index) => {
+      const options = Object.entries(sectionLabels).map(([type, label]) =>
+        `<option value="${type}"${section.type === type ? " selected" : ""}>${escapeHTML(label)}</option>`
+      ).join("");
+      return `
+        <article class="editor-section-card plain-import-section-card">
+          <div class="plain-import-section-heading">
+            <h4>Sección ${index + 1}</h4>
+            <label class="editor-field">
+              <span>Tipo</span>
+              <select data-plain-section-type data-section-id="${escapeHTML(section.id)}">${options}</select>
+            </label>
+            <label class="editor-field">
+              <span>Nombre</span>
+              <input type="text" data-plain-section-label data-section-id="${escapeHTML(section.id)}" value="${escapeHTML(section.label ?? "")}" autocomplete="off">
+            </label>
+          </div>
+          <label class="editor-field plain-import-section-content">
+            <span>Letra y acordes (editá [acorde] para corregir su posición)</span>
+            <textarea class="editor-section-text" rows="4" data-plain-section-text data-section-id="${escapeHTML(section.id)}">${escapeHTML(formatSectionChordText(section))}</textarea>
+          </label>
+        </article>
+      `;
+    }).join("");
+
+    plainSections.querySelectorAll("[data-plain-section-type]").forEach((select) => {
+      select.addEventListener("change", () => {
+        const section = findSection(plainTextDraft, select.dataset.sectionId);
+        if (!section) return;
+        section.type = select.value;
+        if (section.type !== "custom") {
+          section.label = sectionLabels[section.type] ?? section.label;
+          const labelInput = plainSections.querySelector(
+            `[data-plain-section-label][data-section-id="${CSS.escape(section.id)}"]`,
+          );
+          if (labelInput) labelInput.value = section.label;
+        }
+        plainHistory?.updateCurrent(plainTextDraft);
+        renderPlainTextPreview();
+      });
+    });
+
+    plainSections.querySelectorAll("[data-plain-section-label]").forEach((input) => {
+      input.addEventListener("input", () => {
+        const section = findSection(plainTextDraft, input.dataset.sectionId);
+        if (!section) return;
+        section.label = input.value;
+        plainHistory?.updateCurrent(plainTextDraft);
+        renderPlainTextPreview();
+      });
+    });
+
+    plainSections.querySelectorAll("[data-plain-section-text]").forEach((textarea) => {
+      textarea.addEventListener("input", () => {
+        const section = findSection(plainTextDraft, textarea.dataset.sectionId);
+        if (!section) return;
+        Object.assign(section, parseSectionChordText(section, textarea.value, cryptoId));
+        plainHistory?.updateCurrent(plainTextDraft);
+        refreshPlainPositionReviewCount();
+        renderPlainTextPreview();
+      });
+    });
+  }
+
+  function renderPlainTextPreview() {
+    if (!plainTextDraft) return;
+    const source = generateChordPro(plainTextDraft);
+    plainPreview.innerHTML = renderSongPreview(
+      plainTextDraft,
+      parseChordPro(source).sections,
+      { interactive: true },
+    );
+    plainChordDragController?.bind();
+  }
+
+  function updatePlainImportStatus() {
+    if (!plainTextDraft) return;
+    plainTextDraft.title = plainTitle.value;
+    plainTextDraft.artist = plainArtist.value;
+    plainHistory?.updateCurrent(plainTextDraft);
+    const missingMetadata = !plainTitle.value.trim() || !plainArtist.value.trim();
+    const requiresConfirmation = plainPositionReviewCount > 0 && !plainPositionConfirmed;
+    plainStatus.textContent = missingMetadata
+      ? "Completá el título y el artista para incorporar el borrador."
+      : requiresConfirmation
+        ? "Revisá las posiciones estimadas y confirmá la revisión."
+        : "Listo para incorporar al editor. El guardado definitivo sigue siendo manual.";
+    plainAcceptButton.disabled = missingMetadata || requiresConfirmation;
+    renderPlainTextPreview();
+  }
+
+  plainTitle.addEventListener("input", updatePlainImportStatus);
+  plainArtist.addEventListener("input", updatePlainImportStatus);
+  plainConfirm.addEventListener("change", () => {
+    plainPositionConfirmed = plainConfirm.checked;
+    updatePlainImportStatus();
+  });
+  plainUndoButton.addEventListener("click", () => restorePlainHistory("undo"));
+  plainRedoButton.addEventListener("click", () => restorePlainHistory("redo"));
+
+  function refreshPlainPositionReviewCount() {
+    plainPositionReviewCount = plainTextDraft.sections
+      .flatMap((section) => section.lines)
+      .flatMap((line) => line.chords)
+      .filter((chord) => chord.needsReview).length;
+    plainConfirmWrap.hidden = plainPositionReviewCount === 0;
+    plainWarning.hidden = plainPositionReviewCount === 0;
+    if (plainPositionReviewCount === 0) {
+      plainPositionConfirmed = false;
+      plainConfirm.checked = false;
+      plainWarning.textContent = "";
+    } else {
+      plainWarning.textContent = `${plainPositionReviewCount} posiciones se estimaron a partir del espaciado. Revisalas en la vista previa y en la notación editable.`;
+    }
+  }
+
+  function updatePlainHistoryButtons() {
+    plainUndoButton.disabled = !plainHistory?.canUndo();
+    plainRedoButton.disabled = !plainHistory?.canRedo();
+  }
+
+  function restorePlainHistory(direction) {
+    if (!plainHistory) return;
+    const state = direction === "undo"
+      ? plainHistory.undo(plainTextDraft)
+      : plainHistory.redo(plainTextDraft);
+    if (!state) return;
+    plainTextDraft = state.draft;
+    plainTitle.value = plainTextDraft.title ?? "";
+    plainArtist.value = plainTextDraft.artist ?? "";
+    plainPositionConfirmed = false;
+    plainConfirm.checked = false;
+    refreshPlainPositionReviewCount();
+    renderPlainTextSections();
+    renderPlainTextPreview();
+    updatePlainImportStatus();
+    updatePlainHistoryButtons();
+  }
+
+  function commitPlainChordDrop(drag) {
+    const section = findSection(plainTextDraft, drag.sectionId);
+    const line = section?.lines.find((item) => item.id === drag.lineId);
+    const chord = line?.chords.find((item) => item.id === drag.chordId);
+    if (!section || !line || !chord || drag.targetOffset === null) return false;
+    const moved = line.type === "instrumental"
+      ? moveInstrumentalChordToIndex(line, chord.id, drag.targetOffset)
+      : moveChordToOffset(line, chord.id, drag.targetOffset);
+    if (!moved) return false;
+
+    const textarea = plainSections.querySelector(
+      `[data-plain-section-text][data-section-id="${CSS.escape(section.id)}"]`,
+    );
+    if (textarea) textarea.value = formatSectionChordText(section);
+    plainHistory.push(plainTextDraft);
+    refreshPlainPositionReviewCount();
+    renderPlainTextPreview();
+    updatePlainImportStatus();
+    updatePlainHistoryButtons();
+    return true;
+  }
+
+  function selectPlainPreviewChord(button) {
+    plainPreview.querySelectorAll("[data-preview-chord]").forEach((item) => {
+      const selected = item.dataset.sectionId === button.dataset.sectionId
+        && item.dataset.lineId === button.dataset.lineId
+        && item.dataset.chordIndex === button.dataset.chordIndex;
+      item.classList.toggle("is-selected", selected);
+      item.setAttribute("aria-pressed", String(selected));
+    });
+  }
+
+  let plainChordDragController = null;
+  plainChordDragController = createChordPreviewDragController(
+    plainPreview,
+    (button) => {
+      const section = findSection(plainTextDraft, button.dataset.sectionId);
+      const line = section?.lines.find((item) => item.id === button.dataset.lineId);
+      const chord = [...(line?.chords ?? [])].sort((a, b) => a.offset - b.offset)[
+        Number(button.dataset.chordIndex)
+      ];
+      return section && line && chord
+        ? { sectionId: section.id, lineId: line.id, chordId: chord.id, section, line, chord }
+        : null;
+    },
+    commitPlainChordDrop,
+    selectPlainPreviewChord,
+  );
+
+  plainReview.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target.matches("input")) event.preventDefault();
+  });
+
+  plainReview.addEventListener("click", (event) => {
+    if (!plainTextDraft) return;
+    const target = event.target;
+    const chordButton = target.closest("[data-preview-chord]");
+    const previewLine = target.closest("[data-preview-line]");
+    if (!chordButton && !previewLine) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const section = findSection(
+      plainTextDraft,
+      (chordButton ?? previewLine).dataset.sectionId,
+    );
+    const line = section?.lines.find((item) =>
+      item.id === (chordButton ?? previewLine).dataset.lineId
+    );
+    const textarea = section && plainSections.querySelector(
+      `[data-plain-section-text][data-section-id="${CSS.escape(section.id)}"]`,
+    );
+    if (!section || !line || !textarea) return;
+
+    if (chordButton) {
+      selectPlainPreviewChord(chordButton);
+      return;
+    }
+
+    const lineIndex = section.lines.indexOf(line);
+    const lineStart = section.lines.slice(0, lineIndex).reduce(
+      (offset, item) => offset + lineWithChordPro(item).length + 1,
+      0,
+    );
+    const textTarget = target.closest("[data-preview-text]");
+    const visibleOffset = line.type === "instrumental"
+      ? lineWithChordPro(line).length
+      : getPreviewCaretOffset(textTarget, event);
+    const markupOffset = getMarkupOffsetForText(line, visibleOffset);
+    const cursor = lineStart + markupOffset;
+    textarea.focus();
+    textarea.setSelectionRange(cursor, cursor);
+  });
+
+  container.querySelector("[data-plain-cancel]").addEventListener("click", () => {
+    plainTextDraft = null;
+    plainHistory = null;
+    plainReview.hidden = true;
+  });
+
+  plainAcceptButton.addEventListener("click", () => {
+    if (!plainTextDraft || plainAcceptButton.disabled) return;
+    const acceptedDraft = cloneEditorState(plainTextDraft);
+    history.push(acceptedDraft, selectedEditor);
+    replaceDraft(acceptedDraft);
+    updateChordTools(container, draft);
+    plainTextDraft = null;
+    plainHistory = null;
+    plainReview.hidden = true;
+  });
+
   if (container.editorHistoryKeydown) {
     window.removeEventListener("keydown", container.editorHistoryKeydown, true);
   }
@@ -581,7 +1035,8 @@ export function setupSongEditor(container, options = {}) {
     if (!action) return;
     event.preventDefault();
     event.stopPropagation();
-    restoreHistory(action);
+    if (!plainReview.hidden && plainHistory) restorePlainHistory(action);
+    else restoreHistory(action);
   };
   window.addEventListener("keydown", container.editorHistoryKeydown, true);
 
@@ -1315,22 +1770,277 @@ function refreshChordChips(container, draft, sectionId, lineId) {
   });
 }
 
+function createChordPreviewDragController(preview, resolveChord, commit, select) {
+  let activeDrag = null;
+  let boundButtons = [];
+
+  function clearDrag() {
+    if (!activeDrag) return;
+    activeDrag.guide?.remove();
+    activeDrag.ghost?.remove();
+    activeDrag.button.classList.remove("preview-chord-dragging");
+    activeDrag.button.removeEventListener("pointermove", onPointerMove);
+    activeDrag.button.removeEventListener("pointerup", onPointerUp);
+    activeDrag.button.removeEventListener("pointercancel", onPointerCancel);
+    if (activeDrag.button.hasPointerCapture?.(activeDrag.pointerId)) {
+      activeDrag.button.releasePointerCapture(activeDrag.pointerId);
+    }
+    document.body.classList.remove("chord-pointer-dragging");
+    activeDrag = null;
+  }
+
+  function updateGhost(event) {
+    let ghost = activeDrag.ghost;
+    if (!ghost?.isConnected) {
+      ghost = document.createElement("span");
+      ghost.className = "preview-chord song-chord chord-drag-ghost";
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.textContent = activeDrag.button.textContent;
+      document.body.append(ghost);
+      activeDrag.ghost = ghost;
+    }
+    ghost.style.left = `${event.clientX}px`;
+    ghost.style.top = `${event.clientY}px`;
+  }
+
+  function updateDropGuide(event) {
+    const drag = activeDrag;
+    const hovered = document.elementFromPoint(event.clientX, event.clientY);
+    const previewLine = hovered?.closest("[data-preview-line]");
+    if (
+      !previewLine
+      || previewLine.dataset.sectionId !== drag.sectionId
+      || previewLine.dataset.lineId !== drag.lineId
+    ) {
+      drag.targetOffset = null;
+      drag.guide?.remove();
+      drag.guide = null;
+      return;
+    }
+
+    const instrumental = drag.line.type === "instrumental";
+    const textTarget = previewLine.querySelector(
+      instrumental ? ".instrumental-chords" : "[data-preview-text]",
+    );
+    if (!textTarget) return;
+    const targetRect = textTarget.getBoundingClientRect();
+    let targetOffset;
+    let guideLeft;
+    if (instrumental) {
+      const remainingChords = [...previewLine.querySelectorAll("[data-preview-chord]")]
+        .filter((button) => button !== drag.button);
+      targetOffset = remainingChords.filter((button) => {
+        const rect = button.getBoundingClientRect();
+        return event.clientX >= rect.left + rect.width / 2;
+      }).length;
+      guideLeft = Math.max(
+        0,
+        Math.min(targetRect.width, event.clientX - targetRect.left),
+      );
+    } else {
+      targetOffset = Math.max(0, Math.min(
+        drag.line.text.length,
+        getPreviewCaretOffset(textTarget, {
+          clientX: event.clientX,
+          clientY: targetRect.top + targetRect.height / 2,
+        }),
+      ));
+      guideLeft = getTextCaretOffsetX(textTarget, targetOffset);
+    }
+
+    if (!drag.guide?.isConnected || drag.guide.parentElement !== textTarget) {
+      drag.guide?.remove();
+      drag.guide = document.createElement("span");
+      drag.guide.className = "chord-drop-guide";
+      drag.guide.setAttribute("aria-hidden", "true");
+      textTarget.append(drag.guide);
+    }
+    drag.guide.style.left = `${guideLeft}px`;
+    drag.targetOffset = targetOffset;
+  }
+
+  function onPointerDown(event) {
+    const button = event.currentTarget;
+    if (
+      activeDrag
+      || event.button !== 0
+      || event.isPrimary === false
+    ) return;
+    const chord = resolveChord(button);
+    if (!chord) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    activeDrag = {
+      ...chord,
+      button,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      targetOffset: null,
+      guide: null,
+      ghost: null,
+    };
+    button.addEventListener("pointermove", onPointerMove);
+    button.addEventListener("pointerup", onPointerUp);
+    button.addEventListener("pointercancel", onPointerCancel);
+    button.setPointerCapture(event.pointerId);
+  }
+
+  function onPointerMove(event) {
+    if (!activeDrag || event.pointerId !== activeDrag.pointerId) return;
+    if (
+      !activeDrag.moved
+      && Math.hypot(
+        event.clientX - activeDrag.startX,
+        event.clientY - activeDrag.startY,
+      ) >= 4
+    ) {
+      activeDrag.moved = true;
+      activeDrag.button.classList.add("preview-chord-dragging");
+      document.body.classList.add("chord-pointer-dragging");
+    }
+    if (!activeDrag.moved) return;
+    event.preventDefault();
+    event.stopPropagation();
+    updateGhost(event);
+    updateDropGuide(event);
+  }
+
+  function onPointerUp(event) {
+    if (!activeDrag || event.pointerId !== activeDrag.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (activeDrag.moved) updateDropGuide(event);
+    const drag = activeDrag;
+    clearDrag();
+    if (!drag.moved || !commit(drag)) select(drag.button);
+  }
+
+  function onPointerCancel(event) {
+    if (!activeDrag || event.pointerId !== activeDrag.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    clearDrag();
+  }
+
+  function unbind() {
+    for (const button of boundButtons) {
+      button.removeEventListener("pointerdown", onPointerDown);
+    }
+    boundButtons = [];
+  }
+
+  return {
+    bind() {
+      unbind();
+      alignPreviewChordButtons(preview);
+      boundButtons = [...preview.querySelectorAll("[data-preview-chord]")];
+      boundButtons.forEach((button) => {
+        button.addEventListener("pointerdown", onPointerDown);
+      });
+    },
+    destroy() {
+      clearDrag();
+      unbind();
+    },
+  };
+}
+
+function alignPreviewChordButtons(preview) {
+  for (const line of preview.querySelectorAll(".aligned-song-line")) {
+    const textTarget = line.querySelector("[data-preview-text]");
+    const textNode = getPreviewTextNode(textTarget);
+    if (!textNode) continue;
+
+    const textRect = textTarget.getBoundingClientRect();
+    for (const button of line.querySelectorAll(
+      ".aligned-chords [data-preview-chord][data-preview-offset]",
+    )) {
+      const offset = Number(button.dataset.previewOffset);
+      if (!Number.isInteger(offset)) continue;
+      const expectedLeft = textRect.left + getTextCaretOffsetX(textTarget, offset);
+      const currentLeft = button.getBoundingClientRect().left;
+      button.style.transform = `translateX(${expectedLeft - currentLeft}px)`;
+    }
+  }
+}
+
 function updatePreview(container, draft) {
   syncMetadata(container.querySelector(".song-editor-form"), draft);
   const song = { ...draft, key: draft.key || "C" };
   const source = generateChordPro(song);
   const parsed = parseChordPro(source);
+  const selectedChord = getSelectedPreviewChord(draft, selectedEditor);
   container.querySelector("[data-editor-preview]").innerHTML =
-    renderSongPreview(song, parsed.sections, { interactive: true });
+    renderSongPreview(song, parsed.sections, { interactive: true, selectedChord });
+  container.editorChordPointerController?.bind();
+}
+
+function getSelectedPreviewChord(draft, selection) {
+  if (!selection?.chordId) return null;
+  const section = findSection(draft, selection.sectionId);
+  const line = section?.lines.find((item) => item.id === selection.lineId);
+  if (!section || !line) return null;
+  const chordIndex = [...line.chords]
+    .sort((left, right) => left.offset - right.offset)
+    .findIndex((chord) => chord.id === selection.chordId);
+  if (chordIndex < 0) return null;
+  return { sectionId: section.id, lineId: line.id, chordIndex };
 }
 
 function getPreviewCaretOffset(target, event) {
-  if (!target) return 0;
+  const textNode = getPreviewTextNode(target);
+  if (!textNode) return 0;
   const position = document.caretPositionFromPoint?.(event.clientX, event.clientY);
-  if (position && target.contains(position.offsetNode)) return position.offset;
+  if (position?.offsetNode === textNode) {
+    return Math.max(0, Math.min(textNode.length, position.offset));
+  }
   const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
-  if (range && target.contains(range.startContainer)) return range.startOffset;
-  return 0;
+  if (range?.startContainer === textNode) {
+    return Math.max(0, Math.min(textNode.length, range.startOffset));
+  }
+  return getTextOffsetAtX(textNode, event.clientX);
+}
+
+function getPreviewTextNode(target) {
+  return [...(target?.childNodes ?? [])]
+    .find((node) => node.nodeType === Node.TEXT_NODE) ?? null;
+}
+
+function getTextOffsetAtX(textNode, clientX) {
+  const offsets = [0];
+  let offset = 0;
+  for (const character of textNode.textContent ?? "") {
+    offset += character.length;
+    offsets.push(offset);
+  }
+
+  const range = document.createRange();
+  let closestOffset = 0;
+  let closestDistance = Infinity;
+  for (const candidate of offsets) {
+    range.setStart(textNode, candidate);
+    range.collapse(true);
+    const distance = Math.abs(range.getBoundingClientRect().left - clientX);
+    if (distance < closestDistance) {
+      closestDistance = distance;
+      closestOffset = candidate;
+    }
+  }
+  return closestOffset;
+}
+
+function getTextCaretOffsetX(target, offset) {
+  const textNode = getPreviewTextNode(target);
+  if (!textNode) return 0;
+  const range = document.createRange();
+  range.setStart(textNode, Math.max(0, Math.min(textNode.length, offset)));
+  range.collapse(true);
+  const caret = range.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  return caret.left - targetRect.left;
 }
 
 function getMarkupOffsetForText(line, visibleOffset) {
@@ -1376,6 +2086,8 @@ function updateChordTools(container, draft) {
   const input = container.querySelector("[data-editor-chord-custom]");
   const applyButton = container.querySelector("[data-editor-chord-apply]");
   const removeButton = container.querySelector("[data-editor-chord-remove]");
+  const moveLeftButton = container.querySelector("[data-editor-chord-left]");
+  const moveRightButton = container.querySelector("[data-editor-chord-right]");
   if (!status || !select || !input || !applyButton || !removeButton) return;
 
   const section = selectedEditor && findSection(draft, selectedEditor.sectionId);
@@ -1389,6 +2101,8 @@ function updateChordTools(container, draft) {
   if (chord) input.value = commonChords.includes(chord.name) ? "" : chord.name;
   applyButton.textContent = chord ? "Cambiar acorde" : "Insertar acorde";
   removeButton.hidden = !chord;
+  if (moveLeftButton) moveLeftButton.hidden = !chord;
+  if (moveRightButton) moveRightButton.hidden = !chord;
 }
 
 function bindMetadata(form, draft, container, history, recordTextMutation) {

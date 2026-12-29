@@ -48,6 +48,69 @@ export function applySectionChordEdit(section, target, chordName, createId) {
   };
 }
 
+export function moveChordToOffset(line, chordId, offset) {
+  if (!line || line.type === "instrumental") return false;
+  const chord = line.chords?.find((item) => item.id === chordId);
+  if (!chord) return false;
+  const nextOffset = Math.max(
+    0,
+    Math.min(line.text.length, Number.isInteger(offset) ? offset : chord.offset),
+  );
+  if (
+    chord.offset === nextOffset
+    || line.chords.some((item) =>
+      item.id !== chordId && item.name === chord.name && item.offset === nextOffset
+    )
+  ) {
+    return false;
+  }
+  chord.offset = nextOffset;
+  chord.needsReview = false;
+  line.chords.sort((left, right) => left.offset - right.offset);
+  return true;
+}
+
+export function moveInstrumentalChord(line, chordId, direction) {
+  if (
+    !line
+    || line.type !== "instrumental"
+    || !["left", "right"].includes(direction)
+  ) {
+    return false;
+  }
+  const chords = [...line.chords].sort((left, right) => left.offset - right.offset);
+  const index = chords.findIndex((chord) => chord.id === chordId);
+  return moveInstrumentalChordToIndex(
+    line,
+    chordId,
+    index + (direction === "left" ? -1 : 1),
+  );
+}
+
+export function moveInstrumentalChordToIndex(line, chordId, targetIndex) {
+  if (
+    !line
+    || line.type !== "instrumental"
+    || !Array.isArray(line.chords)
+    || !Number.isInteger(targetIndex)
+  ) {
+    return false;
+  }
+  const chords = [...line.chords].sort((left, right) => left.offset - right.offset);
+  const fromIndex = chords.findIndex((chord) => chord.id === chordId);
+  const safeTargetIndex = Math.max(0, Math.min(chords.length - 1, targetIndex));
+  if (fromIndex < 0 || fromIndex === safeTargetIndex) return false;
+
+  const offsets = chords.map((chord) => chord.offset);
+  const [chord] = chords.splice(fromIndex, 1);
+  chords.splice(safeTargetIndex, 0, chord);
+  chords.forEach((item, index) => {
+    item.offset = offsets[index];
+  });
+  line.chords.splice(0, line.chords.length, ...chords);
+  return true;
+}
+
 export function parseSectionChordText(section, value, createId) {
   const oldLines = section.lines ?? [];
   const sourceText = String(value ?? "").replace(/\r\n?/g, "\n");
